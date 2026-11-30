@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdio>
 #include <cstring>
+#include "micro_discard.h"
 #include "sd_write_check.h"
 #include "trip_vfs_io.h"
 
@@ -12,10 +13,13 @@ class FileWriter {
 
 public:
     size_t queued = 0;
+    uint64_t hash = micro_discard::kHashOffset;
     bool ok = false;
 
     FileWriter(const char* mount, const char* relative, bool create,
-               const uint32_t* sdFailures = nullptr) : sdWrite_(sdFailures) {
+               const uint32_t* sdFailures = nullptr,
+               uint64_t initialHash = micro_discard::kHashOffset)
+        : sdWrite_(sdFailures), hash(initialHash) {
         char path[96];
         int n = std::snprintf(path, sizeof(path), "%s%s", mount, relative);
         if (n <= 0 || static_cast<size_t>(n) >= sizeof(path)) return;
@@ -34,8 +38,12 @@ public:
 
     void put(const char* s, size_t n) {
         if (!ok) return;
-        if (trip_vfs_io::write(fd, s, n) == static_cast<ssize_t>(n) && sdWrite_.ok()) queued += n;
-        else ok = false;
+        if (trip_vfs_io::write(fd, s, n) == static_cast<ssize_t>(n) && sdWrite_.ok()) {
+            queued += n;
+            hash = micro_discard::hashBytes(hash, s, n);
+        } else {
+            ok = false;
+        }
     }
     void put(const char* s) { put(s, std::strlen(s)); }
 
