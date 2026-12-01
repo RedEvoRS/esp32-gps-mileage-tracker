@@ -513,6 +513,8 @@ static constexpr const char* MICRO_DISCARD_NVS_NS = "mdisc";
 static constexpr const char* MICRO_DISCARD_NVS_KEY = "list";
 static micro_discard::PendingList gPendingDiscards;
 static bool      gPendingDiscardsLoaded = false;
+static bool      gPendingDiscardLoadFailed = false;
+static uint32_t  gPendingDiscardLoadMs = 0;
 static uint32_t  gPendingDiscardRetryMs = 0;
 
 // Fixes seen while ARMING, so the first ~10 s of a trip isn't lost.
@@ -1264,6 +1266,7 @@ static void endTrip(bool discardIfMicro, TripState nextState = IDLE) {
     if (discardIfMicro && micro && !gTripContinuation && !gTripWriteFailed) {
         const bool removed = tripStoreAvailable(storage) && storage.remove(gTripPath);
         if (removed) {
+            noteTripPieceWrite(storage, true);
             cleanEnd = true;
             Serial.printf("Discarding micro-trip (%.0f m, %lu ms)\n",
                           gTripMeters, (unsigned long)tripMs);
@@ -1503,31 +1506,45 @@ static GpxTail checkGpxTail(File& f) {
 // =================================================================
 static void ensurePendingDiscardsLoaded() {
     if (gPendingDiscardsLoaded) return;
-    gPendingDiscardsLoaded = true;
-    Preferences store;
-    if (!store.begin(MICRO_DISCARD_NVS_NS, true)) return;
-    const size_t len = store.getBytesLength(MICRO_DISCARD_NVS_KEY);
-    if (len > 0 && len <= micro_discard::kMaxBlobBytes) {
-        uint8_t buf[micro_discard::kMaxBlobBytes];
-        if (store.getBytes(MICRO_DISCARD_NVS_KEY, buf, len) == len) {
-            micro_discard::PendingList loaded;
-            if (loaded.decode(buf, len)) gPendingDiscards = loaded;
+    const uint32_t now = millis();
+    if (gPendingDiscardLoadFailed && uint32_t(now - gPendingDiscardLoadMs) < FS_CHECK_MS) return;
+    gPendingDiscardLoadMs = now;
+
+    static uint8_t buf[micro_discard::kMaxBlobBytes];
+    size_t len = 0;
+    nvs_handle_t handle;
+    esp_err_t result = nvs_open(MICRO_DISCARD_NVS_NS, NVS_READONLY, &handle);
+    if (result == ESP_OK) {
+        // Query the size first so an oversized blob is corrupt rather than
+        // a failed read into a buffer too small to hold it.
+        result = nvs_get_blob(handle, MICRO_DISCARD_NVS_KEY, nullptr, &len);
+        if (result == ESP_OK && len > 0 && len <= sizeof(buf)) {
+            result = nvs_get_blob(handle, MICRO_DISCARD_NVS_KEY, buf, &len);
         }
+        nvs_close(handle);
     }
-    store.end();
+    gPendingDiscardLoadFailed = result != ESP_OK && result != ESP_ERR_NVS_NOT_FOUND;
+    if (gPendingDiscardLoadFailed) return;
+
+    gPendingDiscards.clear();
+    if (result == ESP_OK && !gPendingDiscards.decode(buf, len)) {
+        Serial.println("WARNING: corrupt pending micro-trip discard list in NVS.");
+    }
+    gPendingDiscardsLoaded = true;
 }
 
 static bool savePendingDiscards() {
+    if (!gPendingDiscardsLoaded) return false;
     Preferences store;
     if (!store.begin(MICRO_DISCARD_NVS_NS, false)) return false;
     bool ok = false;
     if (gPendingDiscards.empty()) {
         ok = !store.isKey(MICRO_DISCARD_NVS_KEY) || store.remove(MICRO_DISCARD_NVS_KEY);
     } else {
-        uint8_t buf[micro_discard::kMaxBlobBytes];
+        static uint8_t buf[micro_discard::kMaxBlobBytes];
         const size_t len = gPendingDiscards.encode(buf, sizeof(buf));
         if (len > 0 && store.putBytes(MICRO_DISCARD_NVS_KEY, buf, len) == len) {
-            uint8_t verify[micro_discard::kMaxBlobBytes];
+            static uint8_t verify[micro_discard::kMaxBlobBytes];
             ok = store.getBytes(MICRO_DISCARD_NVS_KEY, verify, len) == len &&
                  memcmp(buf, verify, len) == 0;
         }
@@ -1539,14 +1556,24 @@ static bool savePendingDiscards() {
 static void rememberPendingDiscard(fs::FS& storage, const char* path, size_t bytes, uint64_t hash) {
     ensurePendingDiscardsLoaded();
     const auto backend = discardBackend(storage);
-    if (!gPendingDiscards.add(backend, path, static_cast<uint32_t>(bytes), hash)) return;
-    if (!savePendingDiscards()) {
+    const bool tracked = gPendingDiscardsLoaded &&
+        gPendingDiscards.add(backend, path, static_cast<uint32_t>(bytes), hash, /*reported=*/true);
+    if (!gPendingDiscardsLoaded) {
+        Serial.println("WARNING: pending micro-trip discard list is unreadable.");
+    } else if (!tracked) {
+        Serial.printf("WARNING: could not add pending micro-trip discard %s to the list.\n", path);
+    } else if (!savePendingDiscards()) {
         Serial.printf("WARNING: could not save pending micro-trip discard %s to NVS.\n", path);
-        FS_LOCK();
-        if (tripStoreAvailable(storage) && truncateTripEmpty(tripMount(storage), path)) {
-            gPendingDiscards.add(backend, path, 0, micro_discard::kHashOffset);
-        }
-        FS_UNLOCK();
+    } else {
+        return;
+    }
+    FS_LOCK();
+    const bool emptied = tripStoreAvailable(storage) && truncateTripEmpty(tripMount(storage), path);
+    FS_UNLOCK();
+    if (!emptied) {
+        Serial.printf("WARNING: could not truncate discarded micro-trip %s.\n", path);
+    } else if (tracked) {
+        gPendingDiscards.add(backend, path, 0, micro_discard::kHashOffset, /*reported=*/true);
     }
 }
 
@@ -1577,6 +1604,12 @@ static micro_discard::Match checkDiscardMatchLocked(fs::FS& storage, const micro
     return tail == GpxTail::Incomplete ? micro_discard::Match::Matched : micro_discard::Match::Mismatch;
 }
 
+static void reportDiscardRetryFailure(fs::FS& storage, micro_discard::Entry& entry) {
+    if (entry.reported) return;
+    tripWriteResult(storage, false, "close");
+    entry.reported = true;
+}
+
 // Caller holds FS_LOCK. Returns true if gPendingDiscards changed and NVS needs
 // updating after FS_UNLOCK(). When fsckPaths is provided, TRIP_DIR was already
 // opened and enumerated cleanly, and removed paths are erased from *fsckPaths.
@@ -1596,17 +1629,14 @@ static bool retryPendingDiscardsLocked(fs::FS& storage, std::vector<String>* fsc
         if (&storage == gTripFS && gTripPath[0] && strcmp(entry.path, gTripPath) == 0) {
             ++i; continue;
         }
-        bool present = false;
-        if (fsckPaths) {
-            for (const String& p : *fsckPaths) {
-                if (p == entry.path) { present = true; break; }
-            }
-            if (!present) present = storage.exists(entry.path);
-        } else {
-            present = storage.exists(entry.path);
-        }
-        if (!present) {
-            if (&storage == &LittleFS) {
+        char fullPath[sizeof("/littlefs") + micro_discard::kPathBytes];
+        snprintf(fullPath, sizeof(fullPath), "%s%s", tripMount(storage), entry.path);
+        struct stat info;
+        if (trip_vfs_io::stat(fullPath, &info) != 0) {
+            if (errno != ENOENT) {
+                reportDiscardRetryFailure(storage, entry);
+                ++i;
+            } else if (&storage == &LittleFS) {
                 gPendingDiscards.removeAt(i);
                 changed = true;
             } else {
@@ -1624,7 +1654,7 @@ static bool retryPendingDiscardsLocked(fs::FS& storage, std::vector<String>* fsc
             continue;
         }
         if (match == micro_discard::Match::ReadError) {
-            tripWriteResult(storage, false, "close");
+            reportDiscardRetryFailure(storage, entry);
             ++i;
             continue;
         }
@@ -1642,7 +1672,7 @@ static bool retryPendingDiscardsLocked(fs::FS& storage, std::vector<String>* fsc
             }
             tripWriteResult(storage, true, "close");
         } else {
-            tripWriteResult(storage, false, "close");
+            reportDiscardRetryFailure(storage, entry);
             if (fsckPaths) {
                 Serial.printf("ERROR: could not remove discarded micro-trip %s -- will retry.\n",
                               removedPath);
@@ -1903,6 +1933,7 @@ static String tripEntryPath(const File& entry) {
 
 static void fsckAllTrips(fs::FS& storage) {
     ensurePendingDiscardsLoaded();
+    if (!gPendingDiscardsLoaded) return;
     bool discardsChanged = false;
     FS_LOCK();
     std::vector<String> paths;
@@ -4355,6 +4386,7 @@ void setup() {
     }
     gPendingDiscards.clear();
     gPendingDiscardsLoaded = false;
+    gPendingDiscardLoadFailed = false;
     ensurePendingDiscardsLoaded();
     gPendingDiscardRetryMs = millis();
     if (tripStoreAvailable(SD)) { startupStage(startup_watchdog::Stage::CardRepair); fsckAllTrips(SD); }

@@ -101,7 +101,7 @@ static void testListAndCodec() {
     detail::putLe32(bad + len - kCrcBytes, crc32(bad, len - kCrcBytes));
     assert(!intact.decode(bad, len));
 
-    // Capacity eviction prefers a skipThisBoot entry, otherwise oldest slot 0.
+    // Capacity rejects new paths without dropping existing discard intents.
     PendingList full;
     for (size_t i = 0; i < kMaxEntries; ++i) {
         char path[32];
@@ -110,28 +110,28 @@ static void testListAndCodec() {
     }
     assert(full.count() == kMaxEntries);
     full.at(3).skipThisBoot = true;
-    assert(full.add(Backend::Sd, "/trips/t000099.gpx", 999, 999));
+    assert(!full.add(Backend::Sd, "/trips/t000099.gpx", 999, 999));
     assert(full.count() == kMaxEntries);
-    assert(!full.contains(Backend::Sd, "/trips/t000004.gpx"));
+    assert(full.contains(Backend::Sd, "/trips/t000004.gpx"));
     assert(full.contains(Backend::Sd, "/trips/t000001.gpx"));
-    assert(full.contains(Backend::Sd, "/trips/t000099.gpx"));
+    assert(!full.contains(Backend::Sd, "/trips/t000099.gpx"));
 
-    // With no skipped entries, evicts oldest (slot 0).
-    assert(full.add(Backend::Sd, "/trips/t000100.gpx", 1000, 1000));
-    assert(!full.contains(Backend::Sd, "/trips/t000001.gpx"));
-    assert(full.contains(Backend::Sd, "/trips/t000100.gpx"));
+    // Existing entries can still be updated at capacity.
+    assert(full.add(Backend::Sd, "/trips/t000004.gpx", 999, 999, /*reported=*/true));
+    assert(full.at(3).size == 999 && !full.at(3).skipThisBoot && full.at(3).reported);
 
     // Max-capacity encode/decode roundtrip fits within kMaxBlobBytes.
     const size_t fullLen = full.encode(blob, sizeof(blob));
     assert(fullLen == kMaxBlobBytes);
     PendingList fullDecoded;
     assert(fullDecoded.decode(blob, fullLen) && fullDecoded.count() == kMaxEntries);
+    assert(!fullDecoded.at(3).reported);
 }
 
 int main() {
     testValidTripPath();
     testIncrementalHash();
     testListAndCodec();
-    std::puts("PASS micro_discard: path validation, incremental hash, capacity eviction and CRC codec");
+    std::puts("PASS micro_discard: path validation, incremental hash, capacity and CRC codec");
     return 0;
 }

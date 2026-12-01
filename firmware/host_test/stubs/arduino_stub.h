@@ -188,6 +188,7 @@ struct FakeDisk {
     int failRenames = 0;
     int failRemoves = 0;
     std::string failOpenPath;
+    std::string failStatPath;
     std::string failReadPath;
     size_t failReadAfter = 0;
     size_t readBytes = 0, readCalls = 0;
@@ -310,6 +311,7 @@ struct FS {
     std::set<std::string> dirs;
     explicit FS(FakeDisk& disk) : g_disk(disk) {}
     bool exists(const char* path) {
+        if (g_disk.failStatPath == path) return false;
         std::string pre = std::string(path) + "/";
         if (g_disk.files.count(path)) return true;
         for (auto& kv : g_disk.files) if (kv.first.rfind(pre, 0) == 0) return true;

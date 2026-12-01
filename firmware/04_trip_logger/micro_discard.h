@@ -70,6 +70,7 @@ struct Entry {
     // boot and the path is either absent on removable media or holds different
     // content, avoiding repeated polls while preserving the record for media swap.
     bool skipThisBoot = false;
+    bool reported = false; // E4006 already reported for this discard on this boot
 };
 
 namespace detail {
@@ -144,23 +145,18 @@ public:
         return findActive(backend, path) != nullptr;
     }
 
-    bool add(Backend backend, const char* path, uint32_t size, uint64_t hash) {
+    bool add(Backend backend, const char* path, uint32_t size, uint64_t hash, bool reported = false) {
         if (!validTripPath(path)) return false;
         for (size_t i = 0; i < count_; ++i) {
             if (entries_[i].backend == backend && std::strcmp(entries_[i].path, path) == 0) {
                 entries_[i].size = size;
                 entries_[i].hash = hash;
                 entries_[i].skipThisBoot = false;
+                entries_[i].reported = reported;
                 return true;
             }
         }
-        if (count_ >= kMaxEntries) {
-            size_t victim = 0;
-            for (size_t i = 0; i < count_; ++i) {
-                if (entries_[i].skipThisBoot) { victim = i; break; }
-            }
-            removeAt(victim);
-        }
+        if (count_ >= kMaxEntries) return false;
         Entry& slot = entries_[count_++];
         slot = Entry();
         slot.backend = backend;
@@ -168,7 +164,7 @@ public:
         slot.hash = hash;
         std::strncpy(slot.path, path, kPathBytes - 1);
         slot.path[kPathBytes - 1] = '\0';
-        slot.skipThisBoot = false;
+        slot.reported = reported;
         return true;
     }
 

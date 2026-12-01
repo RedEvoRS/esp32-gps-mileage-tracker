@@ -311,13 +311,21 @@ path, exact committed byte count and a running 64-bit FNV-1a hash tracked by
 `servicePendingDiscards()` retries removal every 30 seconds and after a later
 clean trip end; `fsckAllTrips()` also retries before repairing files on reboot.
 A retry deletes a file only after reading it and confirming its size, 64-bit
-hash and incomplete GPX tail all match—so a different file at the same path
-(for example on a swapped microSD card) or an unreadable file is never deleted.
-While a matching or unreadable discard entry remains pending, boot repair skips
-finalizing that file so it can never be uploaded as a real drive. If saving the
-NVS list also fails, the firmware keeps the entry in RAM for runtime retries and
-attempts to truncate the file to zero bytes so boot repair removes it as empty
-rather than finalizing it. Successful micro-trip removals write nothing to NVS.
+hash and incomplete GPX tail all match. A presence check that fails with an I/O
+error keeps the entry active for another retry. A confirmed missing path drops
+the entry on LittleFS and defers it until the next boot on SD, where the
+original card may return. While a matching or unreadable discard entry remains
+pending, boot repair skips finalizing that file.
+
+If reading the NVS list fails, the firmware defers boot repair of unfinished
+files until a later boot and retries reading the list at 30-second intervals.
+A missing list starts empty. A corrupt list logs a warning and also starts
+empty. An unreadable or full list leaves existing discard records in place.
+The firmware tries to truncate a newly failed discard to zero bytes for boot
+repair to remove as an empty file. A failed NVS save uses the same fallback
+and also keeps the new entry in RAM for runtime retries. If truncation fails
+and the discard intent could not be saved, the file may later be repaired and
+uploaded. Successful micro-trip removals write nothing to NVS.
 Separately, `loop()`
 ends a recording trip after more than five minutes without any valid RMC fix,
 including when no next fix arrives to drive the FSM. Rejected speeds still
