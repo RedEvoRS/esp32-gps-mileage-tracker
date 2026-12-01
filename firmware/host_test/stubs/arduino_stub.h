@@ -189,6 +189,7 @@ struct FakeDisk {
     int failRemoves = 0;
     std::string failOpenPath;
     std::string failStatPath;
+    std::string failOpenSizePath;
     std::string failReadPath;
     size_t failReadAfter = 0;
     size_t readBytes = 0, readCalls = 0;
@@ -201,6 +202,8 @@ struct FakeDisk {
     size_t repairWriteLimit = SIZE_MAX;
     std::vector<std::string> repairOperations;
     void (*onRead)() = nullptr;  // simulate the other core interrupting a queue scan
+    void (*onRemove)() = nullptr;
+    void (*onTruncate)() = nullptr;
     int removeCount = 0;
     bool invalidateDirectoryOnMutation = false;
     unsigned directoryRevision = 0;
@@ -236,7 +239,7 @@ struct FileImpl {
     FakeDisk* disk;
     explicit FileImpl(FakeDisk& d) : disk(&d) { disk->openHandles++; }
     std::string path;
-    bool isDir = false, writable = false;
+    bool isDir = false, writable = false, sizeUnavailable = false;
     std::string pending;              // stdio buffer
     size_t pos = 0;                   // read position
     std::vector<std::string> dirNames;
@@ -279,7 +282,7 @@ public:
         return File(f);
     }
     const std::string& data() const { static std::string e; auto it = p->disk->files.find(p->path); return it == p->disk->files.end() ? e : it->second; }
-    size_t size() const { return data().size(); }
+    size_t size() const { return p->sizeUnavailable ? 0 : data().size(); }
     size_t write(uint8_t c) override { return write(&c, 1); }
     size_t write(const uint8_t* b, size_t n) {
         if (!p || !p->writable) return 0;
@@ -332,6 +335,7 @@ struct FS {
             return File(d);
         }
         auto f = std::make_shared<FileImpl>(g_disk); f->path = ps;
+        f->sizeUnavailable = ps == g_disk.failOpenSizePath;
         if (mode[0] == 'r') { if (!g_disk.files.count(ps)) return File(); }
         else {
             f->writable = true;
@@ -346,6 +350,7 @@ struct FS {
         g_disk.removeCount++;
         if (g_disk.failRemoves > 0) { g_disk.failRemoves--; return false; }
         if (!g_disk.files.erase(p)) return false;
+        if (g_disk.onRemove) g_disk.onRemove();
         g_disk.mutatedDirectory(); return true;
     }
     bool rename(const char* a, const char* b) {

@@ -300,10 +300,11 @@ accuracy checks and can accept false movement.
 under 30 seconds **or** its distance is under 160 m. Duration ends at the
 last moving fix, excluding the final parked cooldown. Confirmed Universal
 Serial Bus (USB) loss, write-failure finalizations and size splits keep short
-pieces (including split-trip continuations). When a micro-trip removal fails
-(a storage I/O error or a store lost before removal), `endTrip()` does not
-append closing tags, reports E4006 (`operation=close`), counts the failed piece
-toward SD write-failure fallback and saves the discard intent in a checksummed
+pieces (including split-trip continuations). When a micro-trip removal fails,
+including an SD sector write failure, `endTrip()` reports E4006
+(`operation=close`) and counts the failed piece toward SD write-failure fallback.
+If the removal call itself fails or the store is unavailable, it leaves the
+file unclosed and saves the discard intent in a checksummed
 non-volatile storage (NVS) list (`micro_discard.h`, namespace `mdisc`, up to
 eight entries across SD and LittleFS). Each entry records the store, `/trips/`
 path, exact committed byte count and a running 64-bit FNV-1a hash tracked by
@@ -312,7 +313,8 @@ path, exact committed byte count and a running 64-bit FNV-1a hash tracked by
 clean trip end; `fsckAllTrips()` also retries before repairing files on reboot.
 A retry deletes a file only after reading it and confirming its size, 64-bit
 hash and incomplete GPX tail all match. A presence check that fails with an I/O
-error keeps the entry active for another retry. A confirmed missing path drops
+error or a size disagreement between `stat()` and the opened file keeps the
+entry active for another retry. A confirmed missing path drops
 the entry on LittleFS and defers it until the next boot on SD, where the
 original card may return. While a matching or unreadable discard entry remains
 pending, boot repair skips finalizing that file.
@@ -323,9 +325,11 @@ A missing list starts empty. A corrupt list logs a warning and also starts
 empty. An unreadable or full list leaves existing discard records in place.
 The firmware tries to truncate a newly failed discard to zero bytes for boot
 repair to remove as an empty file. A failed NVS save uses the same fallback
-and also keeps the new entry in RAM for runtime retries. If truncation fails
-and the discard intent could not be saved, the file may later be repaired and
-uploaded. Successful micro-trip removals write nothing to NVS.
+and also keeps the new entry in RAM for runtime retries. A sector write error
+during truncation logs a warning, and an emptied file is tracked at size zero
+when a RAM entry exists. If truncation fails and the discard intent could not
+be saved, the file may later be repaired and uploaded. Successful micro-trip
+removals write nothing to NVS.
 Separately, `loop()`
 ends a recording trip after more than five minutes without any valid RMC fix,
 including when no next fix arrives to drive the FSM. Rejected speeds still

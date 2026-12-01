@@ -66,6 +66,7 @@ inline int ftruncate(int fd, off_t cut) {
     auto& h = handles.at(fd);
     if (failed(*h.disk, "truncate") || cut < 0 || static_cast<size_t>(cut) > h.disk->files.at(h.path).size()) return -1;
     h.disk->files.at(h.path).resize(static_cast<size_t>(cut));
+    if (h.disk->onTruncate) h.disk->onTruncate();
     return 0;
 }
 inline int fsync(int fd) {

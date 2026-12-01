@@ -1264,19 +1264,24 @@ static void endTrip(bool discardIfMicro, TripState nextState = IDLE) {
     // if untimed). Keep even a stopped tail, including a lone boundary point,
     // so per-piece thresholds never discard recorded points from a split trip.
     if (discardIfMicro && micro && !gTripContinuation && !gTripWriteFailed) {
+        const SdWriteCheck check(tripSdFailures(storage));
         const bool removed = tripStoreAvailable(storage) && storage.remove(gTripPath);
-        if (removed) {
+        if (removed && check.ok()) {
             noteTripPieceWrite(storage, true);
             cleanEnd = true;
             Serial.printf("Discarding micro-trip (%.0f m, %lu ms)\n",
                           gTripMeters, (unsigned long)tripMs);
         } else {
-            snprintf(failedDiscardPath, sizeof(failedDiscardPath), "%s", gTripPath);
-            recordPendingDiscard = true;
             tripWriteResult(storage, false, "close");
             noteTripPieceWrite(storage, false);
-            Serial.printf("ERROR: could not discard micro-trip %s (%.0f m, %lu ms) -- will retry.\n",
-                          gTripPath, gTripMeters, (unsigned long)tripMs);
+            if (!removed) {
+                snprintf(failedDiscardPath, sizeof(failedDiscardPath), "%s", gTripPath);
+                recordPendingDiscard = true;
+                Serial.printf("ERROR: could not discard micro-trip %s (%.0f m, %lu ms) -- will retry.\n",
+                              gTripPath, gTripMeters, (unsigned long)tripMs);
+            } else {
+                Serial.printf("ERROR: SD write failed while discarding micro-trip %s.\n", gTripPath);
+            }
         }
     } else {
         bool ok = false;
@@ -1568,27 +1573,38 @@ static void rememberPendingDiscard(fs::FS& storage, const char* path, size_t byt
         return;
     }
     FS_LOCK();
+    const SdWriteCheck check(tripSdFailures(storage));
     const bool emptied = tripStoreAvailable(storage) && truncateTripEmpty(tripMount(storage), path);
+    const bool cleanTruncate = emptied && check.ok();
     FS_UNLOCK();
-    if (!emptied) {
+    if (!cleanTruncate) {
         Serial.printf("WARNING: could not truncate discarded micro-trip %s.\n", path);
-    } else if (tracked) {
+    }
+    if (emptied && tracked) {
         gPendingDiscards.add(backend, path, 0, micro_discard::kHashOffset, /*reported=*/true);
     }
 }
 
+static int statDiscardPath(fs::FS& storage, const char* path, struct stat& info) {
+    char fullPath[sizeof("/littlefs") + micro_discard::kPathBytes];
+    snprintf(fullPath, sizeof(fullPath), "%s%s", tripMount(storage), path);
+    return trip_vfs_io::stat(fullPath, &info);
+}
+
 // Caller holds FS_LOCK. Only an exact match of size, 64-bit content hash, and
 // incomplete GPX tail authorizes removal; read errors and mismatches never do.
-static micro_discard::Match checkDiscardMatchLocked(fs::FS& storage, const micro_discard::Entry& entry) {
+static micro_discard::Match checkDiscardMatchLocked(fs::FS& storage, const micro_discard::Entry& entry,
+                                                   size_t checkedSize) {
     File f = storage.open(entry.path, FILE_READ);
     if (!f) return micro_discard::Match::ReadError;
     if (f.isDirectory()) { f.close(); return micro_discard::Match::Mismatch; }
-    const size_t sz = f.size();
-    if (sz != entry.size) { f.close(); return micro_discard::Match::Mismatch; }
+    // Arduino caches fstat() on open and can report zero if that call fails.
+    if (f.size() != checkedSize) { f.close(); return micro_discard::Match::ReadError; }
+    if (checkedSize != entry.size) { f.close(); return micro_discard::Match::Mismatch; }
     if (!f.seek(0)) { f.close(); return micro_discard::Match::ReadError; }
     uint64_t hash = micro_discard::kHashOffset;
     uint8_t buf[256];
-    size_t remaining = sz;
+    size_t remaining = checkedSize;
     while (remaining > 0) {
         const size_t want = min(sizeof(buf), remaining);
         const int n = f.read(buf, want);
@@ -1629,10 +1645,8 @@ static bool retryPendingDiscardsLocked(fs::FS& storage, std::vector<String>* fsc
         if (&storage == gTripFS && gTripPath[0] && strcmp(entry.path, gTripPath) == 0) {
             ++i; continue;
         }
-        char fullPath[sizeof("/littlefs") + micro_discard::kPathBytes];
-        snprintf(fullPath, sizeof(fullPath), "%s%s", tripMount(storage), entry.path);
         struct stat info;
-        if (trip_vfs_io::stat(fullPath, &info) != 0) {
+        if (statDiscardPath(storage, entry.path, info) != 0) {
             if (errno != ENOENT) {
                 reportDiscardRetryFailure(storage, entry);
                 ++i;
@@ -1646,7 +1660,7 @@ static bool retryPendingDiscardsLocked(fs::FS& storage, std::vector<String>* fsc
             }
             continue;
         }
-        const auto match = checkDiscardMatchLocked(storage, entry);
+        const auto match = checkDiscardMatchLocked(storage, entry, info.st_size);
         if (match == micro_discard::Match::Mismatch) {
             // Different file at the same path (e.g. swapped card): never delete.
             entry.skipThisBoot = true;
@@ -1660,8 +1674,11 @@ static bool retryPendingDiscardsLocked(fs::FS& storage, std::vector<String>* fsc
         }
         char removedPath[micro_discard::kPathBytes];
         snprintf(removedPath, sizeof(removedPath), "%s", entry.path);
+        const SdWriteCheck check(tripSdFailures(storage));
         if (storage.remove(removedPath)) {
             Serial.printf("Removed discarded micro-trip: %s\n", removedPath);
+            if (check.ok()) tripWriteResult(storage, true, "close");
+            else reportDiscardRetryFailure(storage, entry);
             gPendingDiscards.removeAt(i);
             changed = true;
             if (fsckPaths) {
@@ -1670,7 +1687,6 @@ static bool retryPendingDiscardsLocked(fs::FS& storage, std::vector<String>* fsc
                     else ++j;
                 }
             }
-            tripWriteResult(storage, true, "close");
         } else {
             reportDiscardRetryFailure(storage, entry);
             if (fsckPaths) {
@@ -1846,7 +1862,10 @@ static bool recoverRepairCopy(fs::FS& storage, const char* path, TripRecovery& r
 static bool repairTrip(fs::FS& storage, const char* path, TripRecovery& result, bool bounded = false) {
     if (!bounded) {
         if (const auto* pending = gPendingDiscards.findActive(discardBackend(storage), path)) {
-            const auto match = checkDiscardMatchLocked(storage, *pending);
+            struct stat info;
+            const auto match = statDiscardPath(storage, path, info) == 0
+                ? checkDiscardMatchLocked(storage, *pending, info.st_size)
+                : micro_discard::Match::ReadError;
             if (match != micro_discard::Match::Mismatch) {
                 result.reason = match == micro_discard::Match::ReadError ? "read" : "write";
                 return false;
