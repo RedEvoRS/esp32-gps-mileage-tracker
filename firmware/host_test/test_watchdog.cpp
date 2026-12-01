@@ -215,7 +215,7 @@ static void repairProgress() {
     feedLoopWDT();
     uint32_t lastFeed = millis();
     g_watchdog.onFeed = [&]() { assert(uint32_t(millis() - lastFeed) <= 200); lastFeed = millis(); };
-    uint32_t started = millis(); endTrip(false);
+    uint32_t started = millis(); endTrip();
     assert(uint32_t(millis() - started) <= 200);
     assert(g_sdDisk.files.at("/trips/runtime.gpx").ends_with(GPX_EPILOGUE));
     // Verify .fix prefix/suffix scan loops feed only after successful matches.

@@ -1134,10 +1134,8 @@ How it behaves once flashed:
 
 - **Trip detection:** logging starts after you sustain >5 mph for
   10 s and ends after you're below 2 mph for 5 minutes, tolerating
-  longer stops in traffic. When the stop timer or lost-GPS watchdog ends a
-  trip, it discards trips shorter than ~30 s (not counting the parked wait)
-  or 0.1 mi as noise. Confirmed USB loss when the car switches off, or a
-  clean board power-off, keeps even a short trip that has started.
+  longer stops in traffic. Once logging starts, even a short trip is
+  saved and queued for upload when it ends.
   Speed must also pass the GPS receiver's accuracy check: a checksum-valid
   NAV-PVT (navigation position, velocity and time) message received within
   1.5 s, with `gnssFixOK`, a 3D or combined fix, and `sAcc` (speed accuracy)
@@ -1152,8 +1150,8 @@ How it behaves once flashed:
   the distance total, and distance never bridges across them. Leaving
   cooldown requires three consecutive trusted fixes above 2 mph; any other
   fix resets that count, while the original five-minute deadline keeps
-  running. Trusted cooldown fixes still enter GPX but add no distance or
-  moving duration. The third moving fix resumes ACTIVE and establishes a
+  running. Trusted cooldown fixes still enter GPX without adding distance.
+  The third moving fix resumes ACTIVE and establishes a
   new distance baseline, without bridging across cooldown. A gap over
   five seconds between accepted points starts a new track segment. The
   separate five-minute watchdog still ends a trip if all fixes disappear.
@@ -1372,7 +1370,7 @@ restarted. Wrong-token and server-error retries were bench-checked on
 2026-11-01 (UTC); see [upload checks](#check-recording-and-uploads).
 HTTP 413 handling remains untested on the Supreme.
 If a trip does not appear, first confirm `Trip started` and `Trip finalized`:
-an active or discarded trip cannot upload. `HTTP 401` means the upload
+the board uploads finished trip files. `HTTP 401` means the upload
 token does not match. A negative result means a connection or transfer
 failure, including timeouts after reaching the server. It can also hide a
 rejection: the server only drains a rejected upload for about 3 seconds, so
@@ -2013,10 +2011,8 @@ Do this before a test drive, not during a trip.
      retries by itself; the message says why. See
      [Stage 4 on the Supreme](#stage-4-the-trip-logger).
 2. Take it for a drive of a few minutes, powered from a laptop with the
-   Serial Monitor open. (When the stop timer or lost GPS ends a trip, anything
-   under 30 seconds of driving or a tenth of a mile is discarded; car power-off
-   keeps short trips that have started.) GPS doesn't work indoors, and the
-   first fix after the battery was out can take a minute outside. After
+   Serial Monitor open. GPS doesn't work indoors, and the first fix after
+   the battery was out can take a minute outside. After
    10 seconds above 5 mph you'll see `Trip started`.
 3. Park at home and wait. Five minutes below 2 mph ends the trip
    (`Trip finalized`). The board then tries your WiFi and uploads it:
@@ -2053,8 +2049,7 @@ handling remains untested on the Supreme. Debug was off during the large
 upload, so this session did not check GPS-loop responsiveness.
 
 If the trip does not appear, first confirm both `Trip started` and
-`Trip finalized`. A trip still in progress cannot upload; a short trip
-discarded as noise has nothing to upload. Then look for the upload result:
+`Trip finalized`. Then look for the upload result:
 
 - `HTTP 401`: the token in `secrets.h` doesn't match the server's.
 - A negative number, like `HTTP -1`: a connection or transfer failed.

@@ -306,12 +306,13 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   <=1.0 m/s / 10 m during a trip. Limits were kept after the recorded
   road-test calibration; parking-garage behaviour remains unverified.
   Cooldown resumes after 3 consecutive trusted fixes >2 mph, keeping its
-  original deadline until then. Cooldown adds no distance or moving duration;
+  original deadline until then. Cooldown adds no distance;
   the confirming fix starts a new distance baseline without a bridge;
   rejected points count as stopped and are not recorded. Fallback is disabled
   until boot GPS configuration succeeds or gives up after five attempts;
   after >10s without NAV-PVT from config end or the last NAV-PVT, warn once
-  and fall back to RMC-only speed
+  and fall back to RMC-only speed. Every started trip is finalized for upload,
+  including short trips
 - FreeRTOS: networking on core 0, GPS on core 1; normal loop pauses 5 ms
   only with an empty UART. GPS RX and USB serial TX buffers are 4,096 bytes;
   runtime serial writes have zero timeout after normal/degraded setup.

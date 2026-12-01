@@ -266,8 +266,8 @@ its commit, in the 5x8 font on up to two lines; `Debug OFF` has no version.
 - **ACTIVE:** trusted fixes are recorded. Moving fixes above `END_MPS`
   (0.894 m/s, about 2 mph) add distance; speed at or below it enters
   **COOLDOWN**. A rejected speed is treated as zero and is not recorded.
-- **COOLDOWN:** trusted fixes still enter the file, but add no distance or
-  moving duration. Three consecutive trusted fixes above `END_MPS` resume
+- **COOLDOWN:** trusted fixes still enter the file without adding distance.
+  Three consecutive trusted fixes above `END_MPS` resume
   ACTIVE. Any other fix resets the count. The original `COOL_MS`
   (300-second) deadline stays in force while gathering those three fixes;
   expiry takes precedence over resuming. The confirming fix becomes a new
@@ -296,12 +296,11 @@ measured from the last NAV-PVT. A transition warning announces fallback,
 and a return message restores accuracy gating. RMC-only mode lacks those
 accuracy checks and can accept false movement.
 
-`endTrip()` normally discards a micro-trip if **either** its duration is
-under 30 seconds **or** its distance is under 160 m. Duration ends at the
-last moving fix, excluding the final parked cooldown. Confirmed Universal
-Serial Bus (USB) loss and size splits keep short pieces. Separately, `loop()`
-ends a recording trip after more than five minutes without any valid RMC fix,
-including when no next fix arrives to drive the FSM. Rejected speeds still
+`endTrip()` closes every started trip, including short trips and pieces of
+a split trip. The upload worker can pick up the finished GPX file.
+Separately, `loop()` ends a recording trip after more than five minutes
+without any valid RMC fix, including when no next fix arrives to drive the
+FSM. Rejected speeds still
 count as received fixes for this watchdog (`gLastFixMonoMs`). Its
 five-minute interval equals `COOL_MS`, but the clocks are independent:
 cooldown starts on the first stopped or rejected fix (`gCoolT0`) and is
@@ -317,7 +316,7 @@ calls, failed clears or a steady active-low `PMU_IRQ_PIN` at 100 ms, and
 `serviceVbusRecheck()` periodically polls VBUS every 15 seconds so a missed edge
 cannot leave power state stale. `observeVbusChange()` and `confirmVbusOff()`
 require a ten-second loss and a fresh absent reading before ending a trip,
-preserving short drives and ignoring brief dips. Unknown readings never
+so brief dips leave it open. Unknown readings never
 authorize power-off. The board
 then stays awake on battery for upload opportunities. After ten minutes
 idle on battery, `loop()` holds new network work and lets an upload drain

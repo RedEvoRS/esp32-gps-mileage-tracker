@@ -494,7 +494,7 @@ int main(int argc, char** argv) {
             assert(gTripFS->remove(path.c_str()));
             const auto directoryRevision = disk.directoryRevision;
             if (lostBeforePoint) assert(!writeOrBufferTrkpt(fx));
-            endTrip(false);
+            endTrip();
             assert(disk.directoryRevision == directoryRevision && !disk.files.count(path));
             const auto rows = take();
             const auto writes = codeRows(rows, 4006);
@@ -515,7 +515,7 @@ int main(int argc, char** argv) {
             const bool shortWrite = !std::strcmp(fault, "short write");
             if (shortWrite) disk.repairWriteLimit = 3;
             else disk.repairFailOperation = fault;
-            endTrip(false);
+            endTrip();
             const auto rows = take();
             const auto finalize = codeRows(rows, 4006);
             const bool repaired = !*fault;

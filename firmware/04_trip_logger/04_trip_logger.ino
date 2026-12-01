@@ -187,8 +187,6 @@ static constexpr uint32_t LOOP_IDLE_MS = 5;
 // Allow 60 s for slow card/driver calls without masking a stuck loop task.
 // Large boot scans run before enrollment; runtime repair feeds on byte progress.
 static constexpr uint32_t LOOP_WDT_TIMEOUT_MS = 60000;
-static constexpr float    MIN_TRIP_METERS = 160.0f;          // ~0.1 mi
-static constexpr uint32_t MIN_TRIP_MS     = 30UL  * 1000;
 static constexpr size_t   TRIP_SPLIT_BYTES = 8 * 1024 * 1024; // half the server cap
 static constexpr size_t   TRKPT_LINE_BYTES = 256;            // includes terminating NUL
 
@@ -498,14 +496,12 @@ enum TripState { IDLE, ARMING, ACTIVE, COOLDOWN, FINALIZING };
 static TripState gState = IDLE;
 static uint32_t  gArmT0 = 0, gCoolT0 = 0, gTripT0 = 0;
 static unsigned  gResumeFixes = 0;
-static uint32_t  gLastMoveMs = 0;       // the active trip's last moving fix
 static uint32_t  gFsCheckT0 = 0;        // last free-space check during a trip
 static uint32_t  gFullWarnT0 = 0;       // last "storage full" log line
 static bool      gFullWarned = false;
 static uint32_t  gIdleSince = 0;        // last time we were NOT (on battery + IDLE)
 static double    gTripMeters = 0;
 static size_t    gTripBytes = 0;        // committed prologue + trackpoint bytes
-static bool      gTripContinuation = false; // piece started by a size split
 
 // Fixes seen while ARMING, so the first ~10 s of a trip isn't lost.
 // One fix per 1 Hz epoch makes a 10 s arm window 10-11 fixes; 16 slots is
@@ -1103,14 +1099,12 @@ static bool repairIfNeeded(fs::FS& storage, const char* path, bool bounded = fal
 
 // A failed start leaves no active trip. Recover complete opening points, or
 // leave uncertain bytes for boot repair. The caller must then stay IDLE.
-static bool beginTrip(const Fix& fx, bool continuation = false) {
-    gTripContinuation = false;
+static bool beginTrip(const Fix& fx) {
     fs::FS& storage = *gTripFS;
     gTripMeters = 0;
     gTripBytes = 0;
     gTripWriteFailed = false;
     gTripT0 = gArmCount ? gArmBuf[gArmHead].monoMs : fx.monoMs;
-    gLastMoveMs = fx.monoMs;
 
     FS_LOCK();
     makeTripPath(gTripPath, sizeof(gTripPath));
@@ -1167,7 +1161,6 @@ static bool beginTrip(const Fix& fx, bool continuation = false) {
     gCoolT0 = fx.monoMs;
     gFsCheckT0 = fx.monoMs;
     gFullWarned = false;
-    gTripContinuation = continuation;
     Serial.printf("Trip started: %s\n", gTripPath);
     return true;
 }
@@ -1219,69 +1212,50 @@ static bool writeOrBufferTrkpt(const Fix& fx) {
     return ok;
 }
 
-// Close out the active trip. If it's too short/slow it's discarded --
-// unless this is a power-loss finalize, where a genuine short drive that
-// ended in a power cut is still data worth keeping.
+// Close out the active trip, including short trips.
 // A size split keeps FINALIZING until its next piece has a valid prologue.
-static void endTrip(bool discardIfMicro, TripState nextState = IDLE) {
+static void endTrip(TripState nextState = IDLE) {
     fs::FS& storage = *gTripFS;
-    if (gTripPath[0] == 0) { gTripContinuation = false; gState = nextState; return; }
-
-    // Duration runs to the last moving fix: the 5 min parked cooldown (or
-    // the wait before a fix-loss finalize) that ends every trip would
-    // otherwise pass MIN_TRIP_MS on its own. A stop mid-trip still counts.
-    uint32_t tripMs = gLastMoveMs - gTripT0;
-    bool micro = (tripMs < MIN_TRIP_MS) ||
-                 (gTripMeters < MIN_TRIP_METERS);
+    if (gTripPath[0] == 0) { gState = nextState; return; }
 
     FS_LOCK();
-    // A successful continuation starts with the shared boundary fix (pending
-    // if untimed). Keep even a stopped tail, including a lone boundary point,
-    // so per-piece thresholds never discard recorded points from a split trip.
-    if (discardIfMicro && micro && !gTripContinuation && !gTripWriteFailed && tripStoreAvailable(storage)) {
-        Serial.printf("Discarding micro-trip (%.0f m, %lu ms)\n",
-                      gTripMeters, (unsigned long)tripMs);
-        storage.remove(gTripPath);
-    } else {
-        bool ok = false;
-        if (!gTripWriteFailed && tripStoreAvailable(storage)) {
-            FileWriter w(tripMount(storage), gTripPath, /*create=*/false, tripSdFailures(storage));
-            if (w.ok) {
-                // Flush any still-buffered (never-got-UTC) points before
-                // closing, so a trip that never got UTC isn't lost. They're
-                // written without times regardless of the system clock.
-                if (gPendCount > 0) flushPending(w);
-                w.put(GPX_EPILOGUE);
-            }
-            ok = w.commit();
-            tripWriteResult(storage, ok, "close");
+    bool ok = false;
+    if (!gTripWriteFailed && tripStoreAvailable(storage)) {
+        FileWriter w(tripMount(storage), gTripPath, /*create=*/false, tripSdFailures(storage));
+        if (w.ok) {
+            // Flush any still-buffered (never-got-UTC) points before
+            // closing, so a trip that never got UTC isn't lost. They're
+            // written without times regardless of the system clock.
+            if (gPendCount > 0) flushPending(w);
+            w.put(GPX_EPILOGUE);
         }
-        const bool cleanClose = ok;
-        // A failed write may have left a partial line at the tail. Don't
-        // append after it: trim back to the last complete point and close
-        // the document there. Bound the tail scan on this GPS-reading core;
-        // a longer damaged tail or a storage error waits for boot-time fsck.
-        if (!ok && tripStoreAvailable(storage)) {
-            ok = repairIfNeeded(storage, gTripPath, /*bounded=*/true);
-            tripWriteResult(storage, ok, "close");
-        }
-        if (!tripStoreAvailable(storage)) tripWriteResult(storage, false, "close");
-        noteTripPieceWrite(storage, cleanClose);
+        ok = w.commit();
+        tripWriteResult(storage, ok, "close");
+    }
+    const bool cleanClose = ok;
+    // A failed write may have left a partial line at the tail. Don't
+    // append after it: trim back to the last complete point and close
+    // the document there. Bound the tail scan on this GPS-reading core;
+    // a longer damaged tail or a storage error waits for boot-time fsck.
+    if (!ok && tripStoreAvailable(storage)) {
+        ok = repairIfNeeded(storage, gTripPath, /*bounded=*/true);
+        tripWriteResult(storage, ok, "close");
+    }
+    if (!tripStoreAvailable(storage)) tripWriteResult(storage, false, "close");
+    noteTripPieceWrite(storage, cleanClose);
 
-        if (ok) {
-            Serial.printf("Trip finalized: %s (%.2f mi)\n",
-                          gTripPath, gTripMeters / 1609.344);
-        } else {
-            Serial.printf("ERROR: could not finalize %s -- left for boot-time repair.\n",
-                          gTripPath);
-        }
+    if (ok) {
+        Serial.printf("Trip finalized: %s (%.2f mi)\n",
+                      gTripPath, gTripMeters / 1609.344);
+    } else {
+        Serial.printf("ERROR: could not finalize %s -- left for boot-time repair.\n",
+                      gTripPath);
     }
     gTripPath[0] = 0;
     FS_UNLOCK();
 
     gPendCount = gPendHead = 0;
     gTripWriteFailed = false;
-    gTripContinuation = false;
     gState = nextState;
     if (nextState == IDLE) gDisplayTripFinalized = true;
     gNetRetryNow.store(true);   // after the file is closed and no longer active
@@ -1292,13 +1266,11 @@ static void tripFsmOnFix(const Fix& fx) {
     const uint32_t now = fx.monoMs;
     const float speed = fx.speedTrusted ? fx.speedMps : 0.0f;
 
-    // Only ACTIVE movement adds distance. COOLDOWN noise must neither add
-    // meters nor extend the last moving time used by endTrip(). Resuming
+    // Only ACTIVE movement adds distance. Resuming from COOLDOWN
     // establishes a new distance baseline at the confirming fix, erring low.
     if (gState == ACTIVE && speed > END_MPS) {
         if (gHaveLastFix && gDistanceContinuous)
             gTripMeters += haversineM(gLastFix.lat, gLastFix.lon, fx.lat, fx.lon);
-        gLastMoveMs = now;
     }
 
     switch (gState) {
@@ -1340,7 +1312,6 @@ static void tripFsmOnFix(const Fix& fx) {
             gState = FINALIZING;
         } else if (gResumeFixes >= RESUME_FIXES) {
             gState = ACTIVE;
-            gLastMoveMs = now;
         }
         break;
     case FINALIZING:
@@ -1361,14 +1332,14 @@ static void tripFsmOnFix(const Fix& fx) {
     if (gState == FINALIZING) {
         uint32_t coolT0 = gCoolT0;
         fs::FS* pieceStore = gTripFS;
-        endTrip(/*discardIfMicro=*/!split, split ? FINALIZING : IDLE);
+        endTrip(split ? FINALIZING : IDLE);
         if (split) {
             // Share the boundary fix so the join loses neither a point nor
             // a distance step. Reuse startup without the 10 s arming wait.
             armBufReset();
             armBufPush(fx);
             if ((gTripFS != &SD || !sdRecordingUnavailable()) &&
-                roomForNewTrip(now) && gTripFS == pieceStore && beginTrip(fx, /*continuation=*/true)) {
+                roomForNewTrip(now) && gTripFS == pieceStore && beginTrip(fx)) {
                 gState = resumeState;
                 if (resumeState == COOLDOWN) gCoolT0 = coolT0;
             } else {
@@ -1857,7 +1828,7 @@ static void powerOffForVbus(const char* reason = "idle_battery") {
     }
 
     Serial.println("Preparing PMU power-off (battery critical / idle).");
-    if (gTripPath[0]) endTrip(/*discardIfMicro=*/false);
+    if (gTripPath[0]) endTrip();
     const bool cleanShutdown = stopNetworkTask();
     feedLoopWatchdogProgress(); // bounded abort handoff completed, <=15 s
     // The core-0 consumer closes each append itself; ask it to drain and seal
@@ -2302,7 +2273,7 @@ static void serviceChargeTemp() {
 // Once USB power has been off for VBUS_OFF_CONFIRM_MS, the car is off:
 // finalize the trip cleanly but keep running on battery -- we'll upload
 // next time we're home. Re-reads the level in case an INSERT interrupt was
-// missed. Keeps a genuine short trip (discardIfMicro=false).
+// missed.
 static void confirmVbusOff() {
     if (!gVbusOffPending || millis() - gVbusOffT0 < VBUS_OFF_CONFIRM_MS ||
         uint32_t(millis() - gVbusOffReadMs) < VBUS_RETRY_MS) return;
@@ -2313,7 +2284,7 @@ static void confirmVbusOff() {
     if (state == VbusState::Present) return;
     Serial.println("VBUS off for 10 s -- car off: finalizing trip, staying awake.");
     gVbusLost = true;
-    if (gTripPath[0]) endTrip(/*discardIfMicro=*/false);
+    if (gTripPath[0]) endTrip();
     else if (gState == ARMING) {
         // A confirmed car-off also cancels a start that never opened a file.
         gState = IDLE;
@@ -4197,7 +4168,7 @@ void loop() {
     if ((gState == ACTIVE || gState == COOLDOWN) && gHaveLastFix &&
         millis() - gLastFixMonoMs > FIX_LOSS_END_MS) {
         Serial.println("No GPS fix for 5 min during trip -- finalizing.");
-        endTrip(/*discardIfMicro=*/true);
+        endTrip();
     }
 
     // Service power events (VBUS loss/insert, key press, low battery).
