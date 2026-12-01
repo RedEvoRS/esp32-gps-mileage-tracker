@@ -2681,6 +2681,82 @@ int main(int argc, char** argv) {
               "successful retry still clears E4006");
     }
 
+    printf("T82 a failed open-file size check leaves the discard pending\n");
+    {
+        resetWorld(); SD.cardPresent = true; setup();
+        drive(3, 12);
+        const std::string path = gTripPath;
+        const std::string original = g_sdDisk.files.at(path);
+        g_sdDisk.failRemoves = 1;
+        endTrip(true);
+        gPendingDiscards.clear(); gPendingDiscardsLoaded = false;
+        g_sdDisk.failOpenSizePath = path;
+        fsckAllTrips(SD);
+        CHECK(gPendingDiscards.hasActivePath(discardBackend(SD), path.c_str()) &&
+              g_sdDisk.files.count(path) && g_sdDisk.files.at(path) == original,
+              "boot keeps the pending file intact when stat and the opened size disagree");
+        g_sdDisk.failOpenSizePath.clear();
+        g_millis += FS_CHECK_MS;
+        servicePendingDiscards();
+        CHECK(!g_sdDisk.files.count(path) && gPendingDiscards.empty(),
+              "the next retry discards the file after the opened size recovers");
+    }
+
+    printf("T83 SD sector-write failure during removal at trip end\n");
+    {
+        resetWorld(); SD.cardPresent = true; setup();
+        gJournalReady = true;
+        drive(3, 12);
+        const std::string path = gTripPath;
+        gSdWriteFailures = 1;
+        g_sdDisk.onRemove = [] { ++sdWriteFailureCount(); };
+        endTrip(true);
+        const auto fault = std::find_if(std::begin(gLoopConditions), std::end(gLoopConditions),
+            [](const auto& slot) { return slot.code == uint16_t(diagnostics::Code::TRIP_WRITE_FAILED); });
+        CHECK(fault != std::end(gLoopConditions) && fault->desired &&
+              gSdWriteFailures == SD_WRITE_FAILURE_LIMIT,
+              "trip-end removal raises E4006 and advances the SD failure streak");
+        CHECK(!g_sdDisk.files.count(path) && gPendingDiscards.empty() && Preferences::durableBytes.empty(),
+              "trip-end removal queues no retry for a file that is gone");
+    }
+
+    printf("T84 SD sector-write failure during pending discard removal\n");
+    {
+        resetWorld(); SD.cardPresent = true; setup();
+        gJournalReady = true;
+        drive(3, 12);
+        const std::string path = gTripPath;
+        g_sdDisk.failRemoves = 1;
+        endTrip(true);
+        gPendingDiscards.clear(); gPendingDiscardsLoaded = false;
+        tripWriteResult(SD, true, "write");
+        g_sdDisk.onRemove = [] { ++sdWriteFailureCount(); };
+        g_millis += FS_CHECK_MS;
+        servicePendingDiscards();
+        const auto fault = std::find_if(std::begin(gLoopConditions), std::end(gLoopConditions),
+            [](const auto& slot) { return slot.code == uint16_t(diagnostics::Code::TRIP_WRITE_FAILED); });
+        CHECK(fault != std::end(gLoopConditions) && fault->desired && gSdWriteFailures == 1,
+              "retry removal raises E4006 and preserves the SD failure streak");
+        CHECK(!g_sdDisk.files.count(path) && gPendingDiscards.empty() && Preferences::durableBytes.empty(),
+              "retry removal clears the pending entry for a file that is gone");
+    }
+
+    printf("T85 SD sector-write failure during discard fallback truncate\n");
+    {
+        resetWorld(); SD.cardPresent = true; setup();
+        drive(3, 12);
+        const std::string path = gTripPath;
+        g_sdDisk.failRemoves = 1;
+        Preferences::failWriteBytes = true;
+        g_sdDisk.onTruncate = [] { ++sdWriteFailureCount(); };
+        endTrip(true);
+        CHECK(logHas("could not truncate discarded micro-trip"),
+              "fallback truncate warns when the SD driver reports a failed write");
+        const auto* pending = gPendingDiscards.findActive(discardBackend(SD), path.c_str());
+        CHECK(pending && pending->size == 0 && g_sdDisk.files.at(path).empty(),
+              "fallback truncate tracks the zero-byte file after a hidden SD failure");
+    }
+
     printf(g_fail ? "\n%d FAILED\n" : "\nALL PASS\n", g_fail);
     return g_fail ? 1 : 0;
 }

@@ -1611,20 +1611,24 @@ the same free-space reserves; if it fills, E4004/E4005 name `littlefs`.
 This runtime switch has host-test coverage; removal during a real trip, upload
 timing, and recovery of the removed card still need a board check.
 These hooks do not modify EventLog's revision/failure rules. GPX commits check
-write, sync and close results on both stores. GPX writes and repairs on SD
-also fail if the card driver reports a failed sector write during the operation,
-even when the file system reports success. E4006 `close` reports a
-failure during trip finalization, including when a micro-trip cannot be removed
-at trip end. Each pending discard reports a failure at most once per boot, so
+write, sync and close results on both stores. GPX writes, repairs and
+micro-trip removals on SD also fail if the card driver reports a failed sector
+write during the operation, even when the file system reports success.
+E4006 `close` reports a failure during trip finalization, including when a
+micro-trip cannot be removed at trip end. Each pending discard reports a
+failure at most once per boot, so
 a later failed retry cannot reopen E4006 after a successful point write clears
 it. Pending micro-trip discards stay unclosed and are tracked in NVS (by store,
 path, byte count and 64-bit content hash). Boot repair skips finalizing them
 and retries removal without emitting E4007 or E4010. If the NVS list is
-unreadable, boot repair leaves unfinished files for a later boot. Successful
-retry removal clears E4006 with `operation=close`. A successful micro-trip
-removal at trip end resets the SD trip-piece failure streak. Background
-removals leave the streak as it was. Appending requires an existing trip file,
-and a missing file keeps E4006 active through finalization. After a failed
+unreadable, boot repair leaves unfinished files for a later boot. A retry
+removal verified by the filesystem and driver clears E4006 with
+`operation=close`. When the filesystem reports the file was removed but the
+driver reports a write failure, the retry drops the entry and reports the
+failure. A successful micro-trip removal at trip end resets the SD trip-piece
+failure streak. Background removals leave the streak as it was. Appending
+requires an existing trip file, and a missing file keeps E4006 active through
+finalization. After a failed
 commit, runtime repair rewrites and syncs an intact GPX epilogue at its
 existing offset. A torn tail is cut back to the last complete point before
 the closing tags are appended.
