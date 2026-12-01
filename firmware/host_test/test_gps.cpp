@@ -304,7 +304,7 @@ int main(int argc, char** argv) {
         CHECK(std::count(Serial.writes.begin(), Serial.writes.end(),
                          "System clock set from GPS UTC.\n") == (debug ? 3 : 1),
               "each GPS sync message is one write including its newline");
-        endTrip(false);
+        endTrip();
         auto files = tripFiles();
         CHECK(files.size() == 1, "serial backpressure drive produces one trip");
         if (files.size() == 1) {
@@ -332,7 +332,7 @@ int main(int argc, char** argv) {
             unsigned epoch = 19 + utcGap;
             GPSSerial.rx += navPvt(epoch * 1000, 100) + (newTimed ?
                 sentences({int(epoch), gLat, gLon, 15, true})[0] : rmc("", "140426"));
-            loop(); endTrip(false);
+            loop(); endTrip();
             auto files = tripFiles();
             CHECK(files.size() == 1, "gap test retains its synthetic trip");
             if (files.size() == 1) {
@@ -634,7 +634,7 @@ int main(int argc, char** argv) {
     {
         resetWorld(); run(15, 30);
         gT += (SEG_GAP_MS / 1000) + 1;
-        run(15, 10); endTrip(false);
+        run(15, 10); endTrip();
         const std::string& d = g_disk.files.begin()->second;
         size_t split = d.find("</trkseg><trkseg>");
         CHECK(trkpts(d).size() == 40 && split != std::string::npos &&
@@ -663,7 +663,7 @@ int main(int argc, char** argv) {
               "silent attempt sends VALSET three times, then the next attempt resends the identical configuration");
         CHECK(logCount("retrying in background") == 1 && logCount("configured on attempt 2 (") == 1,
               "no per-send or per-attempt log spam");
-        endTrip(false);
+        endTrip();
         auto files = tripFiles();
         CHECK(files.size() == 1, "the active trip remains intact");
         if (files.size() == 1) {
@@ -985,7 +985,7 @@ int main(int argc, char** argv) {
         run(20, 2, true, false, 2500); run(15, 3, true, false, 100);
         CHECK(gState == ACTIVE && gTripMeters == meters,
               "three fixes confirm resumption without bridging the rejected stretch or cooldown");
-        run(20, 7, true, false, 2500); run(15, 4, true, false, 100); endTrip(false);
+        run(20, 7, true, false, 2500); run(15, 4, true, false, 100); endTrip();
         const auto& d = g_disk.files.begin()->second;
         size_t split = d.find("</trkseg><trkseg>");
         CHECK(trkpts(d).size() == 67 && split != std::string::npos &&
@@ -1112,11 +1112,10 @@ int main(int argc, char** argv) {
         CHECK(gState == IDLE && !gArmCount, "hAcc rejection resets an existing arming window");
     }
 
-    printf("G31 garage noise cannot extend cooldown or add distance/duration\n");
+    printf("G31 garage noise cannot extend cooldown or add distance\n");
     {
         resetWorld(); run(15, 60, true, false, 100);
         const auto path = std::string(gTripPath);
-        const auto lastMove = gLastMoveMs;
         const double meters = gTripMeters;
         run(0, 1, true, false, 100);
         const auto coolT0 = gCoolT0;
@@ -1126,8 +1125,8 @@ int main(int argc, char** argv) {
             run(0, 8, true, false, 400, false, 3, 1, 9000);
         }
         CHECK(gState == IDLE && gLastFixMonoMs - coolT0 == COOL_MS &&
-              gCoolT0 == coolT0 && gTripMeters == meters && gLastMoveMs == lastMove,
-              "garage noise finalizes at the original five-minute deadline with unchanged distance/duration");
+              gCoolT0 == coolT0 && gTripMeters == meters,
+              "garage noise finalizes at the original five-minute deadline with unchanged distance");
         CHECK(trkpts(g_disk.files[path]).size() == 60 + kCooldownSeconds + 1 && g_disk.files[path].find("</gpx>") != std::string::npos,
               "all trusted cooldown fixes including noisy ones are still written");
         dump("G31");
@@ -1136,11 +1135,11 @@ int main(int argc, char** argv) {
     printf("G32 exactly three consecutive moving fixes resume with a fresh baseline\n");
     {
         resetWorld(); run(15, 60, true, false, 100); run(0, 1, true, false, 100);
-        const auto coolT0 = gCoolT0, lastMove = gLastMoveMs;
+        const auto coolT0 = gCoolT0;
         const double meters = gTripMeters;
         run(15, 2, true, false, 100);
-        CHECK(gState == COOLDOWN && gResumeFixes == 2 && gTripMeters == meters && gLastMoveMs == lastMove,
-              "two moving fixes leave cooldown, distance and duration unchanged");
+        CHECK(gState == COOLDOWN && gResumeFixes == 2 && gTripMeters == meters,
+              "two moving fixes leave cooldown and distance unchanged");
         run(15, 1, true, false, 100, false, 3, 1, 10001);
         CHECK(gResumeFixes == 0 && gCoolT0 == coolT0, "untrusted moving fix resets count but never deadline");
         run(15, 2, true, false, 100); run(0, 1, true, false, 100);
@@ -1148,12 +1147,12 @@ int main(int argc, char** argv) {
         run(15, 2, true, false, 100);
         CHECK(gState == COOLDOWN, "a new pair is still insufficient");
         run(15, 1, true, false, 100);
-        CHECK(gState == ACTIVE && gResumeFixes == RESUME_FIXES && gTripMeters == meters &&
-              gLastMoveMs == gLastFixMonoMs, "exactly the third fix resumes and sets last moving time without a distance bridge");
+        CHECK(gState == ACTIVE && gResumeFixes == RESUME_FIXES && gTripMeters == meters,
+              "exactly the third fix resumes without a distance bridge");
         run(15, 1, true, false, 100);
         CHECK(gTripMeters > meters + 14 && gTripMeters < meters + 16,
               "distance resumes only on the step after the confirming fix");
-        endTrip(false); dump("G32");
+        endTrip(); dump("G32");
     }
 
     printf("G33 RMC epochs survive variable processing delays and clock drift\n");
@@ -1167,7 +1166,7 @@ int main(int argc, char** argv) {
             g_millis = arrivals[i];
             GPSSerial.rx += ss[4] + ss[5] + ss[6] + ss[0]; loop();
         }
-        endTrip(false);
+        endTrip();
         auto pts = trkpts(g_disk.files.begin()->second);
         bool exact = pts.size() == 18;
         for (size_t i = 0; i < pts.size(); ++i) {
@@ -1190,7 +1189,7 @@ int main(int argc, char** argv) {
         for (const char* t : {"000001.01", "000002.10", "000003.25", "000004.99", "000005"}) {
             g_millis += 1000; GPSSerial.rx += rmc(t, "150426", talker); loop();
         }
-        endTrip(false);
+        endTrip();
         auto pts = trkpts(g_disk.files.begin()->second);
         const char* expected[] = {"2026-04-14T23:59:59.990Z", "2026-04-15T00:00:00Z",
             "2026-04-15T00:00:01.010Z", "2026-04-15T00:00:02.100Z",
@@ -1217,7 +1216,7 @@ int main(int argc, char** argv) {
         // Flushing on the next valid epoch must not retroactively time them.
         g_millis += 1000; GPSSerial.rx += rmc("143020.50", "140426", talker); loop();
         g_millis += 1000; GPSSerial.rx += rmc("", "", talker); loop();
-        endTrip(false); // flush the remaining untimed tail with system UTC set
+        endTrip(); // flush the remaining untimed tail with system UTC set
         auto pts = trkpts(g_disk.files.begin()->second);
         bool exact = pts.size() == 22;
         for (size_t i = 12; i < pts.size(); ++i)
@@ -1246,15 +1245,14 @@ int main(int argc, char** argv) {
               "stopped cooldown and independent fix-loss watchdog are both five minutes");
         resetWorld(); run(15, 60, true, false, 100);
         const auto path = std::string(gTripPath);
-        const auto lastMove = gLastMoveMs;
         const double meters = gTripMeters;
         run(0, 1, true, false, 100);
         const auto coolT0 = gCoolT0;
         run(0, 190, true, false, 100);
         CHECK(gState == COOLDOWN && gLastFixMonoMs - coolT0 == 190000 &&
               gTripPath == path && tripFiles().size() == 1 && !logCount("Trip finalized") &&
-              gTripMeters == meters && gLastMoveMs == lastMove,
-              "190 seconds at zero speed preserves the same open trip without adding distance or moving duration");
+              gTripMeters == meters,
+              "190 seconds at zero speed preserves the same open trip without adding distance");
         run(15, 2, true, false, 100);
         CHECK(gState == COOLDOWN && gCoolT0 == coolT0,
               "two trusted moving fixes after the long red light still cannot resume");

@@ -191,7 +191,7 @@ int main() {
         noSpaceFaults(rows);
         assert(roomForNewTrip(millis()));
         drive(15, 40); assert(gState == ACTIVE && gTripFS == &LittleFS);
-        std::string path = gTripPath; endTrip(false);
+        std::string path = gTripPath; endTrip();
         assert(wellFormedShape(g_disk.files.at(path)));
         g_sdDisk.files["/trips/retained.gpx"] = "<gpx></gpx>";
         auto retained = g_sdDisk.files;
@@ -226,7 +226,7 @@ int main() {
     for (const auto& file : g_disk.files) assert(file.first.rfind("/trips/", 0) != 0);
     gClockSet = true; drive(15, 40);
     assert(gState == ACTIVE && gTripFS == &LittleFS);
-    endTrip(false);
+    endTrip();
     auto flashRows = events();
     noSpaceFaults(flashRows); assert(codeRows(flashRows, 4003).empty());
     std::puts("SD runtime: active SD trip kept on SD, E4006 finalization, next trip on flash, no E4003 passed");
@@ -273,10 +273,10 @@ int main() {
     activePath = gTripPath;
     SD.cardPresent = false;
     storageConditions(fsFreeBytes(), millis()); events();
-    endTrip(true); // no next point: even a micro-trip cannot claim deletion
+    endTrip(); // close the short trip without waiting for another point
     assert(gState == IDLE && g_sdDisk.files.count(activePath));
     assert(codeRows(events(), 4006).size() == 1);
-    std::puts("SD runtime: unavailable micro-trip finalization reports E4006 and preserves the SD file passed");
+    std::puts("SD runtime: short-trip finalization on unavailable SD reports E4006 and preserves the file");
 
     // A backlog larger than the legacy partition still leaves usable space
     // on the expanded layout, with the diagnostics reserve deducted.
@@ -477,7 +477,7 @@ int main() {
         drive(15, 40);
         assert(gState == ACTIVE && gTripFS == &LittleFS);
         std::string path = gTripPath;
-        endTrip(false);
+        endTrip();
         assert(gState == IDLE && wellFormedShape(g_disk.files.at(path)));
         assert(gSdUnavailable && !gSdMounted);
     }

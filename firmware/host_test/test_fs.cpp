@@ -336,11 +336,24 @@ int main(int argc, char** argv) {
         CHECK(tripFiles().empty(), "no epilogue-only or empty file created");
     }
 
-    printf("T8 micro-trip still discarded\n");
+    printf("T8 short trip finalizes and uploads after cooldown\n");
     {
         resetWorld();
-        drive(3, 12); drive(0, kCooldownSeconds + 20);
-        CHECK(tripFiles().empty() && logHas("Discarding micro-trip"), "discarded");
+        drive(3, 12);
+        const std::string path = gTripPath;
+        CHECK(gState == ACTIVE && gLastFixMonoMs - gTripT0 < 30000 &&
+              gTripMeters > 0 && gTripMeters < 160, "trip starts with under 30 s and under 160 m of movement");
+        CHECK(!hasPending(), "active short trip is excluded from the upload queue");
+        drive(0, kCooldownSeconds + 1);
+        const auto file = g_disk.files.find(path);
+        CHECK(gState == IDLE && gTripPath[0] == 0 && logHas("Trip finalized"), "cooldown finalizes the short trip");
+        CHECK(file != g_disk.files.end() && wellFormedShape(file->second) &&
+              count(file->second, "<trkpt ") == 12 + kCooldownSeconds + 1,
+              "finished GPX has closing tags and all recorded points");
+        const std::string content = file == g_disk.files.end() ? "" : file->second;
+        CHECK(hasPending(), "finalized short trip is queued");
+        CHECK(uploadPending() && g_httpRequests == 1 && g_httpLastBody == content &&
+              tripFiles().empty() && !hasPending(), "upload sends the whole GPX and clears it after HTTP 200");
     }
 
     printf("T9 truncate fails -> original kept\n");
@@ -552,12 +565,12 @@ int main(int argc, char** argv) {
     printf("T22 reset or stale NVS counter cannot overwrite queued trips\n");
     {
         resetWorld();
-        drive(15, 40); endTrip(false);
+        drive(15, 40); endTrip();
         const std::string first = g_disk.files["/trips/t000001.gpx"];
         prefs.kv.clear();                         // NVS reset, LittleFS retained
         g_disk.files["/trips/t000002.gpx.bad"] = "quarantined evidence";
         g_disk.files["/trips/t000003.gpx.fix"] = "repair evidence";
-        drive(15, 40); endTrip(false);
+        drive(15, 40); endTrip();
         CHECK(g_disk.files["/trips/t000001.gpx"] == first, "first trip is not truncated");
         CHECK(g_disk.files.count("/trips/t000004.gpx") &&
               wellFormedShape(g_disk.files["/trips/t000004.gpx"]), "new trip gets a free filename");
@@ -565,7 +578,7 @@ int main(int argc, char** argv) {
               g_disk.files["/trips/t000003.gpx.fix"] == "repair evidence",
               "quarantined and repair names remain reserved");
         prefs.kv.clear();                         // another failed persistence/reset
-        drive(15, 40); endTrip(false);
+        drive(15, 40); endTrip();
         CHECK(g_disk.files.count("/trips/t000005.gpx"), "repeated stale counter still selects a free name");
         CHECK(g_disk.files["/trips/t000001.gpx"] == first, "oldest queued trip remains intact");
     }
@@ -995,7 +1008,7 @@ int main(int argc, char** argv) {
             gClockSet = false;
             g_epochBaseMs = base;
             drive(15, 40);
-            endTrip(false);                          // car off, still no UTC
+            endTrip();                          // car off, still no UTC
             auto v = tripFiles();
             std::string d = v.size() == 1 ? g_disk.files[v[0]] : "";
             CHECK(v.size() == 1 && isComplete(LittleFS, v[0].c_str()), "trip kept, complete");
@@ -1014,7 +1027,7 @@ int main(int argc, char** argv) {
         g_epochBaseMs = g_epochMs - g_millis;        // GPS sets the clock...
         gClockSet = true;                            // ...and says so
         drive(15, 20);
-        endTrip(false);
+        endTrip();
         auto v = tripFiles();
         auto t = v.size() == 1 ? times(g_disk.files[v[0]]) : std::vector<std::string>();
         bool exact = t.size() == 20;
@@ -1029,38 +1042,30 @@ int main(int argc, char** argv) {
         drive(15, 20);
         g_epochBaseMs = g_epochMs - g_millis;
         gClockSet = true;
-        endTrip(false);
+        endTrip();
         v = tripFiles();
         t = v.size() == 1 ? times(g_disk.files[v[0]]) : std::vector<std::string>();
         CHECK(t.empty(), "NTP before the trip closes cannot invent epochs for buffered points");
         g_epochBaseMs = clock0;
     }
 
-    printf("T35 the parked cooldown doesn't count toward the 30 s minimum (#58)\n");
+    printf("T35 short drives finalize on confirmed USB loss and GPS fix loss\n");
     {
         resetWorld();
-        drive(15, 20); drive(0, kCooldownSeconds + 1);                // 19 s moving, ~285 m
-        CHECK(gState == IDLE && tripFiles().empty() && logHas("Discarding micro-trip"),
-              "20 s drive, then the cooldown: discarded");
-
-        resetWorld();
-        drive(15, 31); drive(0, kCooldownSeconds + 1);                // 30 s, first to last moving fix
-        CHECK(tripFiles().size() == 1, "30 s drive: kept");
-
-        resetWorld();                                // 11 s, a 60 s stop, 12 s more
-        drive(15, 12); drive(0, 60); drive(15, 12); drive(0, kCooldownSeconds + 1);
-        CHECK(tripFiles().size() == 1, "a stop mid-trip still counts toward the 30 s");
-
-        resetWorld();
-        drive(15, 20); drive(0, 5);
-        endTrip(false);                              // car off: a real short drive
-        CHECK(tripFiles().size() == 1, "power-loss finalize keeps a short drive");
+        drive(15, 20);
+        std::string path = gTripPath;
+        vbus(false); loop();
+        loopFor(VBUS_OFF_CONFIRM_MS + 100);
+        CHECK(gVbusLost && gState == IDLE && isComplete(LittleFS, path.c_str()) && hasPending(),
+              "confirmed USB loss closes and queues a short drive");
 
         resetWorld();                                // GPS lost right after a short drive
         drive(15, 20);
+        path = gTripPath;
         loopFor(FIX_LOSS_END_MS + 1000);
-        CHECK(logHas("No GPS fix for 5 min") && tripFiles().empty(),
-              "nor does the wait before a fix-loss finalize");
+        CHECK(logHas("No GPS fix for 5 min") && gState == IDLE &&
+              isComplete(LittleFS, path.c_str()) && hasPending(),
+              "GPS fix loss closes and queues a short drive");
     }
 
     printf("T36 WiFi scan results are freed on every exit (#16)\n");
@@ -1087,7 +1092,7 @@ int main(int argc, char** argv) {
     printf("T37 failed network attempts back off, recover, and survive millis wrap (#16)\n");
     {
         resetWorld();
-        drive(15, 40); endTrip(false);
+        drive(15, 40); endTrip();
         const std::string complete = g_disk.files.begin()->second;
         WiFi.scanDurationMs = 2000;
         // Debug queue counting yields 1 ms per pending file before the due check.
@@ -1166,7 +1171,7 @@ int main(int argc, char** argv) {
         for (bool fullPaths : {false, true}) {
             resetWorld();
             g_disk.fullPathNames = fullPaths;
-            drive(15, 40); endTrip(false);
+            drive(15, 40); endTrip();
             const std::string complete = g_disk.files.begin()->second;
             g_disk.files.clear();
             g_disk.files["/trips/t000038.gpx.fix"] = complete;  // orphan boot repair
@@ -1208,7 +1213,7 @@ int main(int argc, char** argv) {
             // The drive to work stays queued all day, and by the drive home
             // every miss has pushed the wait to the cap.
             resetWorld();
-            drive(15, 40); endTrip(false);
+            drive(15, 40); endTrip();
             WiFi.scanDurationMs = 2000;
             netCycle();
             for (int i = 0; i < 4; ++i) { g_millis = gNetLastAttemptMs + gNetRetryMs; netCycle(); }
@@ -1241,7 +1246,7 @@ int main(int argc, char** argv) {
         for (bool fullPaths : {false, true}) {
             resetWorld();
             g_disk.fullPathNames = fullPaths;
-            drive(15, 40); endTrip(false);
+            drive(15, 40); endTrip();
             const std::string complete = g_disk.files.begin()->second;
             const std::string incomplete = complete.substr(0, complete.find(GPX_EPILOGUE));
             g_disk.files.clear();
@@ -1277,7 +1282,7 @@ int main(int argc, char** argv) {
             drive(15, seconds);
             CHECK(gPendCount == 90 && count(g_disk.files[gTripPath], "<trkpt ") == seconds - 90,
                   "only the latest 90 fixes stay buffered; older fixes reach flash");
-            endTrip(false);
+            endTrip();
             const std::string& d = g_disk.files.begin()->second;
             CHECK(wellFormedShape(d) && count(d, "<trkpt ") == seconds && times(d).empty(),
                   "every point retained with no invented timestamps");
@@ -1301,7 +1306,7 @@ int main(int argc, char** argv) {
         const uint64_t firstTimed = g_epochMs + 1000;
         g_epochBaseMs = g_epochMs - g_millis;
         gClockSet = true;
-        drive(15, 30); endTrip(false);
+        drive(15, 30); endTrip();
         const std::string& d = g_disk.files.begin()->second;
         const auto ts = times(d);
         bool exact = ts.size() == 30;
@@ -1341,7 +1346,7 @@ int main(int argc, char** argv) {
         resetWorld();
         netCycle();
         CHECK(logCount("Network: ") == 0 && WiFi.scans == 0, "empty queue is quiet");
-        drive(15, 40); endTrip(false);
+        drive(15, 40); endTrip();
         netCycle();
         CHECK(logCount("Network: ") == 1 &&
               logHas("home WiFi not found \"" WIFI_SSID "\" -- next try in 60 s."),
@@ -1384,7 +1389,7 @@ int main(int argc, char** argv) {
                 gClockSet = true;
                 drive(15, 10);
             }
-            endTrip(false);
+            endTrip();
             const std::string& d = g_disk.files.begin()->second;
             size_t first = d.find("</trkseg><trkseg>");
             size_t second = first == std::string::npos ? first : d.find("</trkseg><trkseg>", first + 1);
@@ -1404,7 +1409,7 @@ int main(int argc, char** argv) {
         Fix fx = gLastFix; fx.monoMs = ++g_millis; fx.newSegment = true;
         tripFsmOnFix(fx);
         g_epochBaseMs = g_epochMs - g_millis; gClockSet = true;
-        drive(15, 10); endTrip(false);
+        drive(15, 10); endTrip();
         const std::string& d = g_disk.files.begin()->second;
         CHECK(count(d, "<trkpt ") == 31 && times(d).size() == 10 &&
               count(d.substr(0, d.find("</trkseg><trkseg>")), "<trkpt ") == 20,
@@ -1415,7 +1420,7 @@ int main(int argc, char** argv) {
     {
         for (bool fullPaths : {false, true}) {
             resetWorld(); g_disk.fullPathNames = fullPaths;
-            drive(15, 40); endTrip(false);
+            drive(15, 40); endTrip();
             const std::string complete = g_disk.files.begin()->second;
             const std::string incomplete = complete.substr(0, complete.find(GPX_EPILOGUE));
             g_disk.files.clear();
@@ -1450,7 +1455,7 @@ int main(int argc, char** argv) {
     printf("T46 interruption during queue lookup preserves retry backoff\n");
     {
         for (bool abort : {false, true}) {
-            resetWorld(); drive(15, 40); endTrip(false);
+            resetWorld(); drive(15, 40); endTrip();
             const std::string complete = g_disk.files.begin()->second;
             g_disk.files.clear();
             g_disk.files["/trips/t000000.gpx"] = complete.substr(0, complete.find(GPX_EPILOGUE));
@@ -1570,7 +1575,7 @@ int main(int argc, char** argv) {
               "late return restores storage and network flags, leaving GPS powered");
         CHECK(tripFiles().size() == 1 && wellFormedShape(g_disk.files.begin()->second),
               "the finalized trip remains queued through cancellation");
-        drive(15, 40); endTrip(false);
+        drive(15, 40); endTrip();
         CHECK(tripFiles().size() == 2, "logging resumes in a distinct trip file");
         WiFi.scanSsids = {WIFI_SSID}; WiFi.connectionStatus = WL_CONNECTED; netCycle();
         CHECK(g_httpRequests == 2 && tripFiles().empty(), "queued trips can upload after cancellation");
@@ -1600,7 +1605,7 @@ int main(int argc, char** argv) {
               "failed shutdown stays up with storage and logging usable");
         loopFor(1000);
         CHECK(PMU.shutdownCalls == 1, "failed shutdown does not create a tight retry loop");
-        drive(15, 40); endTrip(false);
+        drive(15, 40); endTrip();
         CHECK(tripFiles().size() == 2, "a new trip can record after failed power-off");
 
         for (bool failedShutdown : {false, true}) {
@@ -1671,7 +1676,7 @@ int main(int argc, char** argv) {
               "boot identifies SD and never asks to format it");
         CHECK(fsFreeBytes() == 32ULL * 1024 * 1024 * 1024,
               "SD free space remains 64 bit above 4 GiB");
-        drive(15, 40); endTrip(false);
+        drive(15, 40); endTrip();
         CHECK(g_disk.files.empty() && g_sdDisk.files.size() == 1 &&
               wellFormedShape(g_sdDisk.files.begin()->second) && g_sdDisk.openHandles == 0,
               "a complete trip is written only to SD and every batch handle closes");
@@ -1697,7 +1702,7 @@ int main(int argc, char** argv) {
                   "fallback preserves the card and never formats it");
             CHECK(!PMU.bldo1, "unused card supply is off after fallback");
             if (fault >= 2) CHECK(SD.begins == 0, "power setup failure prevents any mount attempt");
-            drive(15, 40); endTrip(false);
+            drive(15, 40); endTrip();
             CHECK(g_disk.files.size() == 1 && wellFormedShape(g_disk.files.begin()->second),
                   "fallback still records a complete trip to flash");
         }
@@ -1721,7 +1726,7 @@ int main(int argc, char** argv) {
         CHECK(uploadPending() && g_httpRequests == 1 && g_disk.files.empty() &&
               g_sdDisk.files.count(active) && gState == ACTIVE,
               "drains matching flash name while preserving the active SD trip");
-        endTrip(false);
+        endTrip();
         g_disk.files[active] = flashTrip;
         const std::string sdTrip = g_sdDisk.files.at(active);
         int before = g_httpRequests;
@@ -1786,7 +1791,7 @@ int main(int argc, char** argv) {
             CHECK(PMU.shutdownCalls == (failedShutdown ? 1 : 0),
                   "late VBUS return cancels shutdown; a returned shutdown call recovers");
             PMU.vbusIn = true; gVbusLost = false;
-            drive(15, 40); endTrip(false);
+            drive(15, 40); endTrip();
             CHECK(g_sdDisk.files.size() == 2 && g_sdDisk.openHandles == 0,
                   "the next trip still records to SD after recovery");
         }
@@ -1796,7 +1801,7 @@ int main(int argc, char** argv) {
             if (failure == 0) g_disk.failMount = true;
             else if (failure == 1) SD.cardPresent = false;
             else {
-                endTrip(false);
+                endTrip();
                 SD.corruptFat = true;
             }
             const unsigned mkdirs = g_sdDisk.mkdirCalls, writes = g_sdDisk.writeCalls;
@@ -1868,7 +1873,7 @@ int main(int argc, char** argv) {
               count(g_sdDisk.files.at(second), "<trkpt ") == 1,
               "boundary point belongs to both pieces without an arming gap");
         CHECK(gTripMeters == 0 && gTripT0 == gLastFix.monoMs &&
-              gLastMoveMs == gTripT0 && gPendCount == 0 && gArmCount == 0 &&
+              gPendCount == 0 && gArmCount == 0 &&
               gTripBytes == g_sdDisk.files.at(second).size(),
               "new piece starts with fresh distance, time and byte count");
         drive(5, 1);
@@ -1991,8 +1996,7 @@ int main(int argc, char** argv) {
             std::string tail = gTripPath;
             CHECK(gState == ACTIVE && tail != first, "size split starts a continuation without arming");
             drive(5, 5);
-            CHECK(gTripMeters > 20 && gTripMeters < MIN_TRIP_METERS &&
-                  gLastMoveMs - gTripT0 < MIN_TRIP_MS, "tail is moving but below both micro-trip thresholds");
+            CHECK(gTripMeters > 20 && gTripMeters < 30, "tail adds five steps from the split boundary");
             drive(0, kCooldownSeconds + 1);
             CHECK(gState == IDLE && g_sdDisk.files.count(tail) &&
                   wellFormedShape(g_sdDisk.files.at(tail)) &&
@@ -2001,10 +2005,6 @@ int main(int argc, char** argv) {
             CHECK(g_sdDisk.files.count(tail) &&
                   times(g_sdDisk.files.at(tail)).size() == (timed ? kCooldownSeconds + 7 : 0),
                   "continuation also preserves buffered untimed points without inventing UTC");
-            size_t kept = g_sdDisk.files.size();
-            drive(5, 12); drive(0, kCooldownSeconds + 1);
-            CHECK(gState == IDLE && g_sdDisk.files.size() == kept,
-                  "next normal short trip is still discarded after the continuation ends");
         }
     }
 
@@ -2028,7 +2028,7 @@ int main(int argc, char** argv) {
             resetWorld(); SD.cardPresent = sd; g_sdDisk.capacity = 32 * 1024 * 1024;
             setup(); drive(15, 40);
             std::string path = gTripPath;
-            endTrip(false);
+            endTrip();
             fs::FS& storage = *gTripFS;
             FakeDisk& disk = sd ? g_sdDisk : g_disk;
             std::string complete = disk.files.at(path);
@@ -2049,7 +2049,7 @@ int main(int argc, char** argv) {
 
     printf("T66 explicit trip HTTP budgets and separate send/reply timing\n");
     for (int status : {200, 503, 400}) {
-        resetWorld(); drive(15, 40); endTrip(false);
+        resetWorld(); drive(15, 40); endTrip();
         std::string path = tripFiles()[0];
         size_t bytes = g_disk.files.at(path).size();
         g_httpCode = status;
@@ -2063,14 +2063,14 @@ int main(int argc, char** argv) {
         snprintf(timing, sizeof timing, "; send %.1f s, reply 1.2 s", sent);
         CHECK(logHas(timing), "send includes connect and final socket write; reply is separate");
     }
-    resetWorld(); drive(15, 40); endTrip(false);
+    resetWorld(); drive(15, 40); endTrip();
     std::string timeoutPath = tripFiles()[0];
     g_httpHeaderMs = TRIP_REPLY_TIMEOUT_MS + 500;
     uint32_t requestStart = millis();
     CHECK(!uploadFile(LittleFS, timeoutPath.c_str()) && g_disk.files.count(timeoutPath) &&
           uint32_t(millis() - requestStart) == TRIP_REPLY_TIMEOUT_MS &&
           logHas("HTTP -11 (will retry); send 0.0 s, reply 10.0 s"), "reply timeout keeps the trip and fits NET_ABORT_MS");
-    resetWorld(); drive(15, 40); endTrip(false);
+    resetWorld(); drive(15, 40); endTrip();
     std::string connectPath = tripFiles()[0];
     g_httpConnectMs = TRIP_CONNECT_TIMEOUT_MS + 1;
     CHECK(!uploadFile(LittleFS, connectPath.c_str()) && g_disk.files.count(connectPath) &&
@@ -2198,7 +2198,7 @@ int main(int argc, char** argv) {
         g_disk.capacity = 16 * 1024 * 1024;
         g_disk.files[path] = prefix + "<trkpt";
         strcpy(gTripPath, path.c_str()); gTripWriteFailed = true; gState = ACTIVE;
-        endTrip(false);
+        endTrip();
         CHECK(g_disk.readCalls == 2 && g_disk.readBytes == strlen(GPX_EPILOGUE) + 256 &&
               g_disk.files[path] == prefix + "\n" + GPX_EPILOGUE,
               "small and near-8-MiB endTrip repairs each read only one epilogue plus 256 bytes");
@@ -2208,7 +2208,7 @@ int main(int argc, char** argv) {
         const std::string damaged = g_disk.files[path];
         g_disk.readBytes = g_disk.readCalls = 0; g_disk.repairOperations.clear();
         strcpy(gTripPath, path.c_str()); gTripWriteFailed = true; gState = ACTIVE;
-        endTrip(false);
+        endTrip();
         CHECK(g_disk.readBytes == TRIP_REPAIR_SCAN_BYTES + strlen(GPX_EPILOGUE) &&
               g_disk.files[path] == damaged && g_disk.repairOperations.empty(),
               "excess damage stops at 4 KiB without cutting or removing complete points");
@@ -2244,7 +2244,7 @@ int main(int argc, char** argv) {
             drive(15, 40);
             CHECK(gTripFS == &SD && gState == ACTIVE, "healthy close between faults resets the SD failure streak");
             if (i == 1) {
-                endTrip(false);
+                endTrip();
             } else {
                 g_sdDisk.tripFailOperation = "sync";
                 drive(15, 1);
@@ -2254,7 +2254,7 @@ int main(int argc, char** argv) {
         drive(15, 40);
         CHECK(gTripFS == &SD && gState == ACTIVE, "a single failed piece does not switch recording stores");
         g_sdDisk.tripFailOperation = "close";
-        endTrip(false);
+        endTrip();
         drive(15, 11);
         CHECK(gTripFS == &LittleFS && gState == ACTIVE,
               "repeated failures across append and close trigger fallback even when repair succeeds");
@@ -2326,7 +2326,7 @@ int main(int argc, char** argv) {
 
     printf("T75 abort interrupts response trickle and forced shutdown locks out late upload cleanup (#810)\n");
     {
-        resetWorld(); drive(15, 40); endTrip(false);
+        resetWorld(); drive(15, 40); endTrip();
         auto path = tripFiles().front();
         g_httpByteMs = 900;
         unsigned reads = 0;
@@ -2339,7 +2339,7 @@ int main(int argc, char** argv) {
     for (bool busy : {false, true}) {
         resetWorld(); SD.cardPresent = true; setup(); drive(15, 40);
         const std::string path = gTripPath;
-        endTrip(false);
+        endTrip();
         PMU.vbusIn = false;
         gNetBusy = busy;
         PMU.onShutdown = [] {

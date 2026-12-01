@@ -65,10 +65,9 @@ nothing on `main` applies to it.
 
 The board decides on its own when a trip starts and stops. Going faster than
 5 mph for 10 seconds starts one. Staying under 2 mph for 5 minutes ends it,
-so a long red light doesn't split a drive. A trip ended by that stop timer,
-or by five minutes without a GPS fix, is discarded if it's shorter than
-30 seconds of driving or about a tenth of a mile. Switching the car off keeps
-even a short trip once it has started.
+so a long red light doesn't split a drive. Five minutes without a GPS fix
+also ends the trip. Once a trip starts, the board saves it for upload
+regardless of its duration or distance.
 
 The board writes each GPS point to the trip file and closes the file straight
 away, to limit data loss if power is cut. Recovery from a power cut during a
@@ -425,8 +424,7 @@ park within home WiFi range.
 The trip ends when you switch the car off (after 10 seconds without USB
 power; the battery keeps the board running to upload), or after five minutes
 stopped if the USB port stays powered. Allow a little extra time for the
-upload. See [How it works](#how-it-works) for when trips start and when short
-trips are discarded.
+upload. See [How it works](#how-it-works) for when trips start and end.
 
 Open `http://<host>:8091/` and sign in with the admin login. Check the trip,
 then open **Device health** and look for a newly received **current status
