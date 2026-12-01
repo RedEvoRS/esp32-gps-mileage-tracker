@@ -64,6 +64,7 @@ static void resetWorld() {
     gState = IDLE; gTripPath[0] = 0; gTripWriteFailed = false;
     gTripBytes = 0; gTripHash = micro_discard::kHashOffset;
     gPendingDiscards.clear(); gPendingDiscardsLoaded = false; gPendingDiscardRetryMs = 0;
+    gPendingDiscardLoadFailed = false;
     gPendCount = gPendHead = 0; armBufReset(); gHaveLastFix = false;
     gClockSet = true;
     PMU = XPowersAXP2101(); gPmuIrqFlag = false;
@@ -2549,6 +2550,135 @@ int main(int argc, char** argv) {
         CHECK(!g_sdDisk.files.count(path) && gPendingDiscards.empty() && Preferences::durableBytes.empty(),
               "original card's discarded micro-trip is removed when the card returns");
         CHECK(!g_sdDisk.formatRequested && !g_disk.formatRequested, "no store is ever formatted");
+    }
+
+    printf("T77 unreadable discard intent defers boot repair and survives a new discard\n");
+    {
+        resetWorld();
+        g_disk.failRemoves = 1;
+        drive(3, 12);
+        const std::string pendingPath = gTripPath;
+        drive(0, kCooldownSeconds + 5);
+        const auto saved = Preferences::durableBytes;
+        const auto unfinished = g_disk.files.at(pendingPath);
+
+        gPendingDiscards.clear(); gPendingDiscardsLoaded = false;
+        Preferences::failReadBytes = true;
+        fsckAllTrips(LittleFS);
+        CHECK(!gPendingDiscardsLoaded && g_disk.files.at(pendingPath) == unfinished,
+              "unreadable NVS defers boot repair of an unfinished trip");
+        CHECK(!savePendingDiscards() && Preferences::durableBytes == saved,
+              "saving while the list is unreadable cannot erase earlier intent");
+        g_disk.failRemoves = 1;
+        drive(3, 12);
+        const std::string newPath = gTripPath;
+        endTrip(true);
+        CHECK(g_disk.files.at(newPath).empty() && gPendingDiscards.empty() &&
+              Preferences::durableBytes == saved,
+              "a new failed discard truncates directly without adding a RAM-only entry");
+        Preferences::failReadBytes = false;
+        servicePendingDiscards(true);
+        CHECK(!gPendingDiscardsLoaded, "a forced service call still respects the NVS read retry interval");
+        g_millis += FS_CHECK_MS;
+        servicePendingDiscards();
+        CHECK(gPendingDiscardsLoaded && !g_disk.files.count(pendingPath),
+              "the next timed retry loads the original intent and removes the old file");
+    }
+
+    printf("T78 a full discard list preserves all earlier entries\n");
+    {
+        resetWorld();
+        drive(3, 12);
+        const std::string path = gTripPath;
+        ensurePendingDiscardsLoaded();
+        for (size_t i = 0; i < micro_discard::kMaxEntries; ++i) {
+            const std::string earlier = "/trips/earlier-" + std::to_string(i) + ".gpx";
+            gPendingDiscards.add(discardBackend(LittleFS), earlier.c_str(), 1, 0);
+        }
+        savePendingDiscards();
+        const auto saved = Preferences::durableBytes;
+        g_disk.failRemoves = 1;
+        endTrip(true);
+        CHECK(g_disk.files.at(path).empty() &&
+              gPendingDiscards.contains(discardBackend(LittleFS), "/trips/earlier-0.gpx") &&
+              !gPendingDiscards.contains(discardBackend(LittleFS), path.c_str()) &&
+              Preferences::durableBytes == saved,
+              "the ninth failed discard truncates its file and preserves the saved list");
+    }
+
+    printf("T79 pending discard survives an I/O error checking file presence\n");
+    for (bool sd : {false, true}) {
+        resetWorld();
+        if (sd) { SD.cardPresent = true; setup(); }
+        auto& disk = sd ? g_sdDisk : g_disk;
+        auto& storage = *gTripFS;
+        gJournalReady = true;
+        disk.failRemoves = 1;
+        drive(3, 12);
+        const std::string path = gTripPath;
+        endTrip(true);
+        gPendingDiscards.clear(); gPendingDiscardsLoaded = false;
+        disk.failStatPath = path;
+        g_millis += FS_CHECK_MS;
+        tripWriteResult(storage, true, "write");
+        servicePendingDiscards();
+        const auto fault = std::find_if(std::begin(gLoopConditions), std::end(gLoopConditions),
+            [](const auto& slot) { return slot.code == uint16_t(diagnostics::Code::TRIP_WRITE_FAILED); });
+        CHECK(gPendingDiscards.hasActivePath(discardBackend(storage), path.c_str()) &&
+              disk.files.count(path) && fault->desired,
+              "a presence I/O error keeps the entry active and raises E4006");
+        disk.failStatPath.clear();
+        g_millis += FS_CHECK_MS;
+        servicePendingDiscards();
+        CHECK(!disk.files.count(path) && gPendingDiscards.empty(),
+              "the next retry removes the file after the presence check recovers");
+    }
+
+    printf("T80 only a current successful micro-trip discard resets the SD failure streak\n");
+    {
+        resetWorld(); SD.cardPresent = true; setup();
+        g_sdDisk.failRemoves = 1;
+        drive(3, 12);
+        endTrip(true);
+        g_millis += FS_CHECK_MS;
+        servicePendingDiscards();
+        CHECK(gPendingDiscards.empty() && gSdWriteFailures == 1,
+              "a successful background removal preserves the SD failure streak");
+        drive(3, 12);
+        endTrip(true);
+        CHECK(g_sdDisk.files.empty() && gSdWriteFailures == 0,
+              "a successful discard at trip end resets the SD failure streak");
+    }
+
+    printf("T81 each pending discard reports retry failure at most once per boot\n");
+    {
+        resetWorld();
+        gJournalReady = true;
+        const auto fault = std::find_if(std::begin(gLoopConditions), std::end(gLoopConditions),
+            [](const auto& slot) { return slot.code == uint16_t(diagnostics::Code::TRIP_WRITE_FAILED); });
+        g_disk.failRemoves = 4;
+        drive(3, 12);
+        const std::string path = gTripPath;
+        endTrip(true);
+        CHECK(fault->desired, "failed removal at trip end raises E4006");
+        tripWriteResult(LittleFS, true, "write");
+        g_millis += FS_CHECK_MS;
+        servicePendingDiscards();
+        CHECK(!fault->desired, "the already-reported discard cannot reopen E4006 after a point write");
+
+        gPendingDiscards.clear(); gPendingDiscardsLoaded = false;
+        g_millis += FS_CHECK_MS;
+        servicePendingDiscards();
+        CHECK(fault->desired, "the first failed retry after reboot raises E4006");
+        tripWriteResult(LittleFS, true, "write");
+        g_millis += FS_CHECK_MS;
+        servicePendingDiscards();
+        CHECK(!fault->desired, "a later failed retry cannot reopen E4006 in the same boot");
+        tripWriteResult(LittleFS, false, "close");
+        g_millis += FS_CHECK_MS;
+        servicePendingDiscards();
+        CHECK(!g_disk.files.count(path) && !fault->desired,
+              "successful retry still clears E4006");
     }
 
     printf(g_fail ? "\n%d FAILED\n" : "\nALL PASS\n", g_fail);

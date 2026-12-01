@@ -1466,7 +1466,7 @@ raise has not been accepted remains unknown until it has a valid episode ID.
 | E4003 | Neither trip store is usable at startup (including a boot SD capacity failure with flash unavailable), or the selected trip store becomes unavailable at runtime with no fallback | Only a normal boot with an available trip store (or switching to an available fallback store) observes healthy; successful degraded retry restarts without clearing | none |
 | E4004 | Available selected trip store has guarded free space <64 KiB start reserve | >=64 KiB on the selected store, or condition no longer applies because that store is unavailable | `backend`, `free_bytes` only when available |
 | E4005 | Available selected trip store has guarded free space <24 KiB stop reserve | >=24 KiB on the selected store, or condition no longer applies because that store is unavailable | `backend`, `free_bytes` only when available |
-| E4006 | Trip create/open, point commit, finalization or micro-trip discard removal fails (including retry read/remove failures for a pending micro-trip discard) | Next verified trip create/write/finalize, successful repair or successful retry removal of a pending micro-trip discard | `backend`, `operation=open\|write\|close` |
+| E4006 | Trip create/open, point commit, finalization or micro-trip discard removal fails. A pending discard's presence check, verification read or removal failure can also raise E4006 once per file per boot, including its original failure at trip end | Next verified trip create/write/finalize, successful repair or successful retry removal of a pending micro-trip discard | `backend`, `operation=open\|write\|close` |
 | E4007 | Boot fsck directory/read, ambiguous repair, write or publish fails; also runtime repair failure, including a trip-end tail longer than 4 KiB left for boot repair (`parse`) | Per-occurrence notice; no clear | `backend`, `reason=read\|parse\|write\|rename` (`rename` only for older firmware's `.fix` copies) |
 | E4008 | Journal preparation, event append, sealing or metadata persistence fails | All failed stores must later append an event or durably ack an event batch; 15-minute repeats, no recursive submission | `backend`, `operation=open\|write\|close\|rename\|ack` |
 | E4010 | Actual repaired trip (cut in place since firmware v1.06), published verified repair or recovered orphan | Per-occurrence notice; complete untouched files and garbage cleanup stay silent | `backend`; `points` only when an older firmware's `.fix` copy was recovered (in-place repairs don't count points) |
@@ -1615,10 +1615,15 @@ write, sync and close results on both stores. GPX writes and repairs on SD
 also fail if the card driver reports a failed sector write during the operation,
 even when the file system reports success. E4006 `close` reports a
 failure during trip finalization, including when a micro-trip cannot be removed
-at trip end or on a later retry. Pending micro-trip discards stay unclosed and
-are tracked in NVS (by store, path, byte count and 64-bit content hash) so boot
-repair skips finalizing them and retries removal without emitting E4007 or
-E4010; successful retry removal clears E4006 with `operation=close`. Appending requires an existing trip file,
+at trip end. Each pending discard reports a failure at most once per boot, so
+a later failed retry cannot reopen E4006 after a successful point write clears
+it. Pending micro-trip discards stay unclosed and are tracked in NVS (by store,
+path, byte count and 64-bit content hash). Boot repair skips finalizing them
+and retries removal without emitting E4007 or E4010. If the NVS list is
+unreadable, boot repair leaves unfinished files for a later boot. Successful
+retry removal clears E4006 with `operation=close`. A successful micro-trip
+removal at trip end resets the SD trip-piece failure streak. Background
+removals leave the streak as it was. Appending requires an existing trip file,
 and a missing file keeps E4006 active through finalization. After a failed
 commit, runtime repair rewrites and syncs an intact GPX epilogue at its
 existing offset. A torn tail is cut back to the last complete point before
