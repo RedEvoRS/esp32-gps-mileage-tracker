@@ -87,7 +87,7 @@ Many integration binaries also run with runtime debug off and on.
 **Storage and trip lifecycle**
 
 - `test_fs`: GPX (GPS track) file writing, trip states, buffered gaps/untimed points, write/full-store failures, failed micro-trip discard persistence/retry across reboots and card swaps, safe first-use formatting, upload queues/retries, boot/shutdown recovery, microSD selection/flash fallback, FAT (card filesystem) interrupted-repair recovery and trip splitting at the size limit.
-- `test_micro_discard`: pending micro-trip discard path validation, incremental 64-bit content hashing, capacity eviction and CRC32-checked NVS serialization.
+- `test_micro_discard`: pending micro-trip discard path validation, incremental 64-bit content hashing, a full list that refuses new entries without evicting and CRC32-checked NVS serialization.
 - `test_sd_fat`: synthetic FAT32 boot sectors and directory chains, the damaged FAT signature, primary MBR partitions, legacy FAT passthrough and the read budget.
 - `test_sd_runtime`: rejection before any writes, E4011 context and LittleFS fallback, removed/unresponsive SD classification, E4001 repeats, real full-card warnings, between-trip internal-flash fallback, retained SD uploads skipped, active-trip E4006, flash capacity guards and diagnostics delivered through the existing revision allocator.
 - `test_journal`: diagnostic journal integration with SD, LittleFS (internal-flash filesystem) and RAM fallback, quotas, trip priority, lock contention, shutdown sealing and remount recovery.
