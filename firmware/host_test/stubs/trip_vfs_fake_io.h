@@ -9,24 +9,6 @@ namespace trip_vfs_io {
 struct Handle { FakeDisk* disk; std::string path; size_t offset; bool batch; bool append; };
 inline std::map<int, Handle> handles;
 inline int nextFd = 100;
-inline int stat(const char* full, struct stat* info) {
-    FakeDisk* disk = nullptr;
-    const char* relative = nullptr;
-    if (!std::strncmp(full, "/sd/", 4)) { disk = &g_sdDisk; relative = full + 3; }
-    if (!std::strncmp(full, "/littlefs/", 10)) { disk = &g_disk; relative = full + 9; }
-    if (!disk || !disk->mounted || disk->failStatPath == relative) {
-        errno = EIO;
-        return -1;
-    }
-    const auto found = disk->files.find(relative);
-    if (found == disk->files.end()) {
-        errno = ENOENT;
-        return -1;
-    }
-    *info = {};
-    info->st_size = found->second.size();
-    return 0;
-}
 inline bool failed(FakeDisk& disk, const char* op, bool batch = false) {
     if (batch) {
         if (disk.tripFailOperation != op) return false;
@@ -66,7 +48,6 @@ inline int ftruncate(int fd, off_t cut) {
     auto& h = handles.at(fd);
     if (failed(*h.disk, "truncate") || cut < 0 || static_cast<size_t>(cut) > h.disk->files.at(h.path).size()) return -1;
     h.disk->files.at(h.path).resize(static_cast<size_t>(cut));
-    if (h.disk->onTruncate) h.disk->onTruncate();
     return 0;
 }
 inline int fsync(int fd) {

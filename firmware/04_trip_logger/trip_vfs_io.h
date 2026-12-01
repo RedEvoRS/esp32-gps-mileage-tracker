@@ -1,7 +1,5 @@
 #pragma once
-#include <cerrno>
 #include <fcntl.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #if defined(JOURNAL_HOST_TEST)
@@ -9,7 +7,6 @@
 #else
 namespace trip_vfs_io {
 using ::open;
-using ::stat;
 inline int openBatch(const char* path, int flags, int mode = 0) {
     return ::open(path, flags, mode);
 }
