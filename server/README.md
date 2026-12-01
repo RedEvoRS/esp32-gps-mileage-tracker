@@ -713,6 +713,10 @@ What it does:
 - **Trip list** — trips with date, distance, duration, destination, and the
   purpose tag you've assigned. Select a year or All years to see matching
   trips and totals for business, personal, other, and unclassified miles.
+  Trips under 0.1 miles show a **Short** badge on the trip list and trip page
+  so driveway moves or GPS false starts are easy to spot; the badge is
+  display-only and does not hide, filter, or exclude those trips from totals
+  or exports.
   On a phone each trip shows as a card with its **Map / Edit** button next to
   the date, so nothing is off the edge of the screen; wider windows show the
   table.

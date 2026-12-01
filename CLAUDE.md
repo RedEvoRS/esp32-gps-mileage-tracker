@@ -511,7 +511,10 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   the source setting; restore restarts viewer and rebuilds the unbacked-up mirror.
 - Viewer port: 8091, admin/everyday session logins (LAN-only), reads `./data`
   read-only, owns `annotations.db` (SQLite) in `viewer-db`. Removal only marks
-  a trip in that DB; it never touches `./data`. At local New Year in `DISPLAY_TZ`,
+  a trip in that DB; it never touches `./data`. Trips under `SHORT_TRIP_MILES`
+  (0.1 mi counted; merged or full-trip total) get a display-only `Short` badge on
+  the list and trip page; totals, exports, merges and year close ignore it.
+  At local New Year in `DISPLAY_TZ`,
   a fully timed drive's saved miles are divided by counted GPX distance between
   the two years; All years keeps one full trip, and closing either year locks it.
   The counted step into a stopped fix can cross midnight. Older summaries
