@@ -247,6 +247,13 @@ def _startup_check():
 # These are user classifications for recordkeeping, not tax determinations.
 CATEGORIES = ("business", "personal", "other")
 
+# Display-only threshold: trips below this counted distance get a "Short"
+# badge so driveway moves and GPS false starts are easy to spot.
+SHORT_TRIP_MILES = 0.1
+SHORT_TRIP_TITLE = (
+    f"Under {SHORT_TRIP_MILES:g} mi. This may not be a real drive; remove it if it isn't."
+)
+
 # A note or destination is a sentence, not a document. The cap also keeps every
 # saved value inside one XLSX cell (32,767 characters) with room to spare.
 ANNOTATION_MAX_CHARS = 2000
@@ -2442,12 +2449,23 @@ def _abort_if_key_in_closed_year(conn, *keys):
     _abort_if_year_closed(closed, *(by_key[key] for key in keys if key in by_key))
 
 
+def is_short_trip(trip):
+    """True when a readable trip's counted distance is below SHORT_TRIP_MILES."""
+    if not isinstance(trip, dict) or trip.get("folder") or trip.get("problem"):
+        return False
+    distance = (trip.get("trip_distance_miles", trip.get("distance_miles"))
+                if trip.get("other_year") else trip.get("distance_miles"))
+    return _is_number(distance) and 0 <= distance < SHORT_TRIP_MILES
+
+
 app.jinja_env.globals.update(
     fmt_date=fmt_date, fmt_day=fmt_day, fmt_trip_date=fmt_trip_date, fmt_duration=fmt_duration,
     fmt_speed=fmt_speed, csrf_token=_csrf_token, annotation_max=ANNOTATION_MAX_CHARS,
     fmt_uptime=fmt_uptime, storage_label=storage_label, split_version=split_version,
     snapshot_counters=snapshot_counters,
     year_distance_note=year_distance_note,
+    is_short_trip=is_short_trip,
+    short_trip_title=SHORT_TRIP_TITLE,
 )
 
 
@@ -2624,6 +2642,8 @@ BASE_CSS = THEME_CSS + """
   th { background: var(--table-head-bg); font-size: 13px; text-transform: uppercase; letter-spacing: .03em; }
   tr:hover td { background: var(--row-hover-bg); }
   .tag { background: var(--tag-bg); font-size: 12px; padding: 2px 8px; border-radius: 10px; }
+  .short-trip { display: inline-block; font-weight: 600; white-space: nowrap; }
+  .c-dist .short-trip { margin-left: 4px; }
   /* Phones: each trip-list row becomes a card, so Map / Edit is on screen without a sideways swipe. */
   @media (max-width: 599px) {
     .trip-table { overflow-x: visible; }
@@ -2975,7 +2995,7 @@ LIST_HTML = """
     {% for t in trips %}
     <tr class="trip-row">
       <td class="c-date">{{ fmt_trip_date(t) }}{% if t.get('timing_status') == 'partial' %}<br><span class="muted">Partial timing</span>{% endif %}{% if t.get('inside_merge') %}<br><span class="tag other">Inside a merged trip</span> <a href="{{ url_for('trip_view', ym=t.inside_merge.ym, trip_id=t.inside_merge.id, year=year or '') }}">counted twice: undo that merge</a>{% endif %}{% if t.get('parts') %}<br><code>{{ t.gpx_file }}</code>{% endif %}{% if year_distance_note(t) %}<br><span class="muted">{{ year_distance_note(t) }}</span>{% endif %}</td>
-      <td class="c-dist">{{ "%.2f"|format(t.distance_miles or 0) }} mi</td>
+      <td class="c-dist">{{ "%.2f"|format(t.distance_miles or 0) }} mi{% if is_short_trip(t) %} <span class="tag other short-trip" title="{{ short_trip_title }}">Short</span>{% endif %}</td>
       <td class="c-dur">{{ fmt_duration(t.duration_seconds) }}</td>
       <td class="c-avg">{{ fmt_speed(t.get('avg_speed_mph')) }}</td>
       <td class="c-purpose">{% if t.category %}<span class="tag {{ t.category }}">{{ t.category }}</span>
@@ -3029,6 +3049,7 @@ TRIP_HTML = """
   {% endif %}
   <div class="trip-info"><div class="trip-title">
   <h2>{{ fmt_trip_date(t) }}</h2>
+  {% if is_short_trip(t) %}<span class="tag other short-trip" title="{{ short_trip_title }}">Short</span>{% endif %}
   {% if last_edited %}
   <p class="muted">{% if last_edited.pre_history %}Edited before the change history began ({{ fmt_date(last_edited.at) }})
     {% else %}Last edited by {{ last_edited.actor }} on {{ fmt_date(last_edited.at) }}{% endif %}</p>
