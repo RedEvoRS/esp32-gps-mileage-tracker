@@ -339,9 +339,6 @@ installed. For a custom server folder, use its Windows saved-script command
 or its macOS/Linux command. The examples below use the latest release and the
 default folder.
 
-Only the Windows update path has been tested on a real board so far. First
-installs, `-Cleanup`, and everything in `flash.sh` (macOS/Linux) have passed
-script tests but not a hardware run.
 
 **Windows PowerShell (5.1 or 7):**
 
