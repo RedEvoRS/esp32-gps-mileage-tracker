@@ -392,10 +392,38 @@ internal store):** answer **yes**, then:
    settings, the trip counter and any trips stored there, then writes the
    firmware. The SD card is not touched.
 
-**Updates:** answer **no** and select the running board's port. Only the app
-is rewritten; settings and trips are kept. The script tries to switch the
-board into download mode over USB; if that fails, it shows the BOOT/RESET
-steps and asks for the new port if it changed.
+**Updates (the board already runs this tracker's firmware; to move it to the
+larger internal store, use First install above instead):**
+
+1. Before you answer the first-install question, plug the board into the PC
+   with a USB data cable and let it run normally. Don't hold any buttons. A
+   dark screen is normal, because the board turns its screen off between
+   status cards. Close any serial monitor, such as the Arduino IDE's, that
+   has the port open. The script looks for ports as soon as you answer and
+   stops if it finds none.
+2. Answer **no** (or just press Enter).
+3. If several ports are listed, type the number beside the tracker's port.
+   Port names look like `COM5` on Windows (Espressif boards are usually
+   listed first), `/dev/cu.usbmodem…` on macOS, or `/dev/ttyACM0` on Linux.
+   If only one port is found, the script uses it without asking.
+4. The script tries to restart the board into download mode over USB. If
+   that works, it writes the update with no button presses.
+5. If it says **"Automatic download-mode attempt failed"**, check the cable
+   and port, then put the board in download mode yourself: hold **BOOT**,
+   tap **RESET**, wait 2–3 seconds, release BOOT, then press Enter. At
+   **"Port after entering download mode"**, press Enter to keep the port
+   shown. The port can change in download mode, and the script doesn't list
+   ports again. If it changed, find the new name in Device Manager on
+   Windows, or with `ls /dev/cu.usbmodem* /dev/ttyACM*` on macOS/Linux, and
+   type it in full (for example `COM7`).
+
+The `-Cleanup` (`--cleanup`) run in Step 3 skips the first-install question.
+Plug the board in before you start it, then follow steps 3–5.
+
+An update replaces only the firmware program, including any WiFi, upload
+token, device name or server address changes in the new build. It keeps the
+trip counter, diagnostics enrollment and other state saved on the board, and
+any trips stored in internal flash or on the SD card.
 
 When writing finishes, the script resets the board. If it stays in download
 mode, press RESET with BOOT released. See the
