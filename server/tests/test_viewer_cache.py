@@ -47,13 +47,21 @@ class SummaryCacheTests(unittest.TestCase):
         month = self.path.parent.resolve()
         # The folder was just written; list it as if it had settled long ago.
         later = lambda: time.time_ns() + 60_000_000_000  # noqa: E731
+
+        def changed(step):
+            # Two changes can share one coarse timestamp tick (kernels without
+            # multigrain timestamps), so give each change its own folder mtime.
+            os.utime(month, ns=(time.time_ns(), time.time_ns() + step * 1_000_000_000))
+
         with patch.object(self.viewer, "_month_names_clock", later):
             names = self.viewer._month_trip_names(month)
             self.assertIs(self.viewer._month_trip_names(month), names)
             new = month / "other.json"
             new.write_bytes(self.path.read_bytes())
+            changed(1)
             self.assertEqual({trip["id"] for trip in self.viewer.load_trips()[0]}, {"drive", "other"})
             new.unlink()
+            changed(2)
             self.assertEqual({trip["id"] for trip in self.viewer.load_trips()[0]}, {"drive"})
 
     def test_month_name_cache_relists_a_folder_changed_within_the_settle_window(self):

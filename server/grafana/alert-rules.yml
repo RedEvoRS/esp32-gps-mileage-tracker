@@ -38,7 +38,7 @@ groups:
           severity: warning
         annotations:
           summary: "Tracker monitor database reads need attention at {{ $labels.instance }}"
-          description: "Database read errors kept recurring for ten minutes, or the monitor has not published a successful read for fifteen minutes."
+          description: "Database read errors kept recurring for ten minutes, or the monitor has not published a successful read for fifteen minutes (about ten minutes after starting if it never completes a first read)."
       - alert: TrackerConditionUnknown
         expr: >-
           mileage_tracker_condition_state{job="mileage-tracker",state="unknown"} == 1
