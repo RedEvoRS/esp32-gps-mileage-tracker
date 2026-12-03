@@ -373,9 +373,11 @@ bash flash.sh --server '<user>@<host>'
 ```
 
 Both scripts copy your private firmware from the server over SSH, check
-its hashes and partition table, and show the firmware version and internal
-store size (`--server '<alias>'` works on macOS/Linux too). Each script
-then asks this first-install question:
+its hashes and partition table, and show the firmware version and recognised
+internal store size (`--server '<alias>'` works on macOS/Linux too). A first
+install requires one of the project's two supported partition tables. A
+structurally valid but unrecognised table triggers a warning on app-only
+updates and cleanup. With a supported layout, the interactive script asks:
 
 > First install (new board, or full re-provision; never for a routine
 > update)? Backup, full erase, write four parts? [y/N]

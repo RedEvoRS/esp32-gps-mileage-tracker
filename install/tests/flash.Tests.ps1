@@ -49,6 +49,7 @@ function New-PartitionTable {
         [Array]::Copy([BitConverter]::GetBytes([uint32]$entry.Size), 0, $buf, 8, 4)
         $labelBytes = [Text.Encoding]::ASCII.GetBytes($entry.Name)
         [Array]::Copy($labelBytes, 0, $buf, 12, [Math]::Min($labelBytes.Length, 16))
+        [Array]::Copy([BitConverter]::GetBytes([uint32]$entry.Flags), 0, $buf, 28, 4)
         $raw.AddRange($buf)
     }
     if ($IncludeMd5) {
@@ -124,13 +125,13 @@ try {
     } finally { $env:SystemRoot = $savedSystemRoot }
     $m = New-Fixture
     Save-Fixture $m
-    $validated = Test-FlashManifest $folder $false
+    $validated = (Test-FlashManifest $folder $false).Manifest
     Assert-Equal $validated.kind 'enroll'
     Assert-Equal ((Get-FlashPart $validated $true).name -join ',') 'bootloader,partitions,boot_app0,app'
     Assert-Equal ((Get-FlashPart $validated $false).name -join ',') 'app'
     Assert-Rejected { Test-FlashManifest $folder $true }
     $m.kind = 'normal'; Save-Fixture $m
-    Assert-Equal (Test-FlashManifest $folder $true).kind 'normal'
+    Assert-Equal (Test-FlashManifest $folder $true).Manifest.kind 'normal'
     Assert-Equal ((Get-FlashPart $m $false).name -join ',') 'app'
     foreach ($change in @(@('schema', 2), @('schema', '1'), @('chip', 'esp32'), @('kind', 'other'),
         @('flash_size', '16MB'), @('flash_mode', 'bad'), @('flash_freq', 'bad'),
@@ -169,65 +170,65 @@ try {
     Assert-Rejected { Select-FlashPort '' @('COMx', 'COMy') '3' }
     Assert-Rejected { Select-FlashPort '' @('COMx', 'COMy') 'other' }
 
-    # Partition table parsing: large, old, unrecognised, no-MD5, and malformed tables.
     $partFile = Join-Path $folder 'check-partitions.bin'
-    $largeBytes = New-PartitionTable -Entries (New-StandardPartitionEntryList)
+    $largeEntries = New-StandardPartitionEntryList
+    $largeBytes = New-PartitionTable -Entries $largeEntries
     [IO.File]::WriteAllBytes($partFile, $largeBytes)
-    $parsedLarge = Get-FlashSpiffsPartition $partFile
-    Assert-Equal $parsedLarge.Layout 'large'
-    Assert-Equal $parsedLarge.Offset 0x190000
-    Assert-Equal $parsedLarge.Size 0x660000
-    Assert-Equal $parsedLarge.SizeLabel '6.375 MiB'
-    Assert-Equal ((Format-FlashStoreSummary $parsedLarge).Contains('moves the board to this larger store')) $true
-    Assert-Equal ((Format-FlashEraseStoreNote $parsedLarge).Contains('larger 6.375 MiB internal store')) $true
-    $noMd5Bytes = New-PartitionTable -Entries (New-StandardPartitionEntryList) -IncludeMd5 $false
-    [IO.File]::WriteAllBytes($partFile, $noMd5Bytes)
-    Assert-Equal (Get-FlashSpiffsPartition $partFile).Layout 'large'
-    $oldBytes = New-PartitionTable -Entries (New-StandardPartitionEntryList -SpiffsOffset 0x190000 -SpiffsSize 0x260000 -CoredumpOffset 0x3F0000)
+    Assert-Equal (Get-FileHash -LiteralPath $partFile).Hash.ToLowerInvariant() '8effc4be2f5b7b8981d4b62137800e4d321da038900b87075081d312be150c60'
+    Assert-Equal (Get-FlashPartitionLayout $partFile) 'large'
+    $oldBytes = New-PartitionTable -Entries (New-StandardPartitionEntryList -SpiffsSize 0x260000 -CoredumpOffset 0x3F0000)
     [IO.File]::WriteAllBytes($partFile, $oldBytes)
-    $parsedOld = Get-FlashSpiffsPartition $partFile
-    Assert-Equal $parsedOld.Layout 'old'
-    Assert-Equal $parsedOld.Offset 0x190000
-    Assert-Equal $parsedOld.Size 0x260000
-    Assert-Equal $parsedOld.SizeLabel '2.375 MiB'
-    Assert-Equal ((Format-FlashStoreSummary $parsedOld).Contains('old smaller store (2.375 MiB')) $true
-    Assert-Equal ((Format-FlashStoreSummary $parsedOld).Contains('moves the board to this larger store')) $false
-    Assert-Equal ((Format-FlashEraseStoreNote $parsedOld).Contains('small 2.375 MiB store')) $true
-    $customBytes = New-PartitionTable -Entries (New-StandardPartitionEntryList -SpiffsOffset 0x190000 -SpiffsSize 0x300000 -CoredumpOffset 0x490000)
-    [IO.File]::WriteAllBytes($partFile, $customBytes)
-    $parsedCustom = Get-FlashSpiffsPartition $partFile
-    Assert-Equal $parsedCustom.Layout 'unknown'
-    Assert-Equal $parsedCustom.SizeLabel '3.000 MiB'
-    Assert-Equal ((Format-FlashStoreSummary $parsedCustom).Contains('unrecognised layout (3.000 MiB')) $true
-    Assert-Equal ((Format-FlashEraseStoreNote $parsedCustom).Contains('unrecognised internal store (3.000 MiB')) $true
-    $badOffsetBytes = New-PartitionTable -Entries (New-StandardPartitionEntryList -SpiffsOffset 0x200000 -SpiffsSize 0x660000 -CoredumpOffset 0x7F0000)
-    [IO.File]::WriteAllBytes($partFile, $badOffsetBytes)
-    Assert-Equal (Get-FlashSpiffsPartition $partFile).Layout 'unknown'
-    # Malformed tables must all fail validation.
-    $badMd5 = [byte[]]$largeBytes.Clone(); $badMd5[160 + 16] = $badMd5[160 + 16] -bxor 0x01
-    $badMd5Hdr = [byte[]]$largeBytes.Clone(); $badMd5Hdr[160 + 2] = 0x00
-    $badTail = [byte[]]$largeBytes.Clone(); $badTail[192] = 0x00
-    $noTerm = New-PartitionTable -Entries (New-StandardPartitionEntryList) -IncludeMd5 $false -PadTo 160
-    $truncated = [byte[]]$largeBytes[0..49]
-    $allFf = [byte[]]::new(32); for ($k = 0; $k -lt 32; $k++) { $allFf[$k] = 0xFF }
-    $noSpiffs = New-PartitionTable -Entries @(
-        @{ Name = 'nvs'; Type = 1; Subtype = 2; Offset = 0x9000; Size = 0x5000 },
-        @{ Name = 'factory'; Type = 0; Subtype = 0; Offset = 0x10000; Size = 0x180000 }
-    )
-    $appSpiffs = New-PartitionTable -Entries @(
-        @{ Name = 'spiffs'; Type = 0; Subtype = 0; Offset = 0x190000; Size = 0x660000 }
-    )
-    $dupSpiffs = New-PartitionTable -Entries @(
-        @{ Name = 'spiffs'; Type = 1; Subtype = 0x82; Offset = 0x190000; Size = 0x260000 },
-        @{ Name = 'spiffs'; Type = 1; Subtype = 0x82; Offset = 0x400000; Size = 0x260000 }
-    )
-    foreach ($badBytes in @(
-        ([Text.Encoding]::ASCII.GetBytes('partitions synthetic test bytes')),
-        $badMd5, $badMd5Hdr, $badTail, $noTerm, $truncated, $allFf, $noSpiffs, $appSpiffs, $dupSpiffs
+    Assert-Equal (Get-FileHash -LiteralPath $partFile).Hash.ToLowerInvariant() 'a9e85a7e4463bc8ab28ff471688dbeb8a39da89c934b0b0a4a81b1db5a9cd5a6'
+    Assert-Equal (Get-FlashPartitionLayout $partFile) 'old'
+
+    # Valid binary records with unsupported partition definitions.
+    $unrecognised = [ordered]@{
+        'No factory' = (New-PartitionTable -Entries ($largeEntries[0,1,3,4]))
+        'Order changed' = (New-PartitionTable -Entries ($largeEntries[1,0,2,3,4]))
+    }
+    foreach ($variant in @(
+        @{ Name = 'Overlap'; Index = 2; Field = 'Size'; Value = 0x190000 },
+        @{ Name = 'Read-only spiffs'; Index = 3; Field = 'Flags'; Value = 2 },
+        @{ Name = 'Encrypted spiffs'; Index = 3; Field = 'Flags'; Value = 1 },
+        @{ Name = 'NVS subtype'; Index = 3; Field = 'Subtype'; Value = 2 },
+        @{ Name = 'Past 8 MiB'; Index = 3; Field = 'Size'; Value = 0x6D0000 }
     )) {
-        [IO.File]::WriteAllBytes($partFile, $badBytes)
-        Assert-Rejected { Get-FlashSpiffsPartition $partFile }
-        $m = New-Fixture -PartitionBytes $badBytes; Save-Fixture $m
+        $entries = New-StandardPartitionEntryList
+        $entries[$variant.Index][$variant.Field] = $variant.Value
+        if ($variant.Name -eq 'Past 8 MiB') { $entries[4].Offset = 0x860000 }
+        $unrecognised[$variant.Name] = New-PartitionTable -Entries $entries
+    }
+    foreach ($case in $unrecognised.GetEnumerator()) {
+        [IO.File]::WriteAllBytes($partFile, $case.Value)
+        Assert-Equal (Get-FlashPartitionLayout $partFile) 'unrecognised'
+    }
+
+    $badMd5 = [byte[]]$largeBytes.Clone(); $badMd5[176] = $badMd5[176] -bxor 1
+    $badMd5Hdr = [byte[]]$largeBytes.Clone(); $badMd5Hdr[162] = 0
+    $badTail = [byte[]]$largeBytes.Clone(); $badTail[192] = 0
+    $badPadding = [byte[]]$largeBytes.Clone(); $badPadding[0xBFF] = 0
+    $badMagic = [byte[]]$largeBytes.Clone(); $badMagic[0] = 0
+    $manyEntries = @(0..96 | ForEach-Object {
+        @{ Name = "p$_"; Type = 1; Subtype = 0x40; Offset = 0x9000 + ($_ * 0x1000); Size = 0x1000 }
+    })
+    $malformed = [ordered]@{
+        'No MD5' = (New-PartitionTable -Entries $largeEntries -IncludeMd5 $false)
+        '192 bytes through MD5' = [byte[]]$largeBytes[0..191]
+        'Entries past 0xc00' = (New-PartitionTable -Entries $manyEntries -PadTo 0x1000)
+        'No room for end record' = (New-PartitionTable -Entries $manyEntries[0..94])
+        'Wrong file size' = [byte[]]($largeBytes + 0xFF)
+        'MD5 mismatch' = $badMd5
+        'Bad MD5 header' = $badMd5Hdr
+        'Bad end record' = $badTail
+        'Bad padding' = $badPadding
+        'Bad entry magic' = $badMagic
+        'Empty' = [byte[]]::new(0)
+        'Zero size entry' = (New-PartitionTable -Entries (New-StandardPartitionEntryList -SpiffsSize 0))
+    }
+    foreach ($case in $malformed.GetEnumerator()) {
+        [IO.File]::WriteAllBytes($partFile, $case.Value)
+        Assert-Rejected { Get-FlashPartitionLayout $partFile }
+        $m = New-Fixture -PartitionBytes $case.Value; Save-Fixture $m
         Assert-Rejected { Test-FlashManifest $folder $false }
     }
     Remove-Item -LiteralPath $partFile -Force
@@ -308,20 +309,6 @@ $global:LASTEXITCODE = 0
                 }
                 Assert-Equal (@(Get-ChildItem $folder -Directory -Filter 'tracker-flash-*').Count) 0
             }
-            # Old-table and unrecognised-table dry-run checks.
-            $oldFixture = New-Fixture -PartitionBytes $oldBytes -Version 'v1.10+abcdef1234'
-            Save-Fixture $oldFixture
-            $oldTranscript = (& $scriptPath -Path $folder -Port COMx -DryRun -Esptool $Esptool -FirstInstall -BackupDir (Join-Path $folder 'backups') 6>&1 | Out-String -Width 32767)
-            Assert-Equal ($oldTranscript.Contains('Firmware bundle to install: v1.10+abcdef1234')) $true
-            Assert-Equal ($oldTranscript.Contains('old smaller store (2.375 MiB')) $true
-            Assert-Equal ($oldTranscript.Contains('moves the board to this larger store')) $false
-            Assert-Equal ($oldTranscript.Contains('After the erase, the board will have the small 2.375 MiB store')) $true
-            Assert-Equal ($oldTranscript.IndexOf('Firmware bundle to install:') -lt $oldTranscript.IndexOf('DRY RUN: A real first install requires typing ERASE.')) $true
-            $customFixture = New-Fixture -PartitionBytes $customBytes -Version 'v1.10+9999999999'
-            Save-Fixture $customFixture
-            $customTranscript = (& $scriptPath -Path $folder -Port COMx -DryRun -Esptool $Esptool -FirstInstall -BackupDir (Join-Path $folder 'backups') 6>&1 | Out-String -Width 32767)
-            Assert-Equal ($customTranscript.Contains('unrecognised layout (3.000 MiB')) $true
-            Assert-Equal ($customTranscript.Contains('unrecognised internal store (3.000 MiB')) $true
             $m = New-Fixture; $m.kind = 'normal'; Save-Fixture $m
             $helpText = (& $scriptPath -Help 6>&1 | Out-String -Width 32767)
             Assert-Equal ($helpText.Contains('an intentional full re-provision')) $true
@@ -399,16 +386,27 @@ if (('erase-flash' -in $toolArgs -or 'erase_flash' -in $toolArgs) -and $env:FLAS
             function Read-Host {
                 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidOverwritingBuiltInCmdlets', '', Justification = 'Test double for interactive prompts; removed in finally.')]
                 param([string]$Prompt)
+                Write-Host $Prompt
+                $global:flashTestPromptCalls++
                 if ($global:flashTestAnswers.Count -eq 0) { throw ('Unexpected prompt: ' + $Prompt) }
                 return $global:flashTestAnswers.Dequeue()
             }
-            function Invoke-MockedFlash($Options, [string[]]$Replies, [string]$Failure = '', [int]$Major = 5) {
+            function Invoke-WebRequest {
+                [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidOverwritingBuiltInCmdlets', '', Justification = 'Test double for esptool download; removed in finally.')]
+                param()
+                $global:flashTestDownloadCalls++
+                throw 'Unexpected esptool download'
+            }
+            function Invoke-MockedFlash($Options, [string[]]$Replies, [string]$Failure = '', [int]$Major = 5, [switch]$Acquire) {
+                $global:flashTestPromptCalls = 0
+                $global:flashTestDownloadCalls = 0
                 $global:flashTestAnswers = New-Object 'Collections.Generic.Queue[string]'
                 foreach ($reply in $Replies) { $global:flashTestAnswers.Enqueue($reply) }
                 $env:FLASH_TEST_LOG = Join-Path $folder 'commands.txt'
                 [IO.File]::WriteAllText($env:FLASH_TEST_LOG, '')
                 $env:FLASH_TEST_FAILURE = $Failure; $env:FLASH_TEST_MAJOR = [string]$Major
                 $settings = @{ Path = $folder; Port = 'COMx'; Esptool = $Esptool; BackupDir = (Join-Path $folder 'backups') }
+                if ($Acquire) { $settings.Remove('Esptool') }
                 foreach ($key in $Options.Keys) { $settings[$key] = $Options[$key] }
                 $rejected = $false
                 $transcript = ''; $errorMessage = ''
@@ -498,28 +496,62 @@ if (('erase-flash' -in $toolArgs -or 'erase_flash' -in $toolArgs) -and $env:FLAS
                 Assert-Equal $run.Rejected $true
                 Assert-Equal $run.Commands.Count 0
             }
-            # Old-table first install warns before ERASE but still succeeds when confirmed.
+            # Check the actual questions in the same transcript as the status lines.
             $m = New-Fixture -PartitionBytes $oldBytes -Version 'v1.10+abcdef1234'; Save-Fixture $m
-            $run = Invoke-MockedFlash @{ FirstInstall = $true } @('', 'ERASE')
+            $run = Invoke-MockedFlash @{} @('yes', '', 'ERASE')
             Assert-Equal $run.Rejected $false
-            Assert-Equal ($run.Transcript.Contains('Firmware bundle to install: v1.10+abcdef1234')) $true
-            Assert-Equal ($run.Transcript.Contains('After the erase, the board will have the small 2.375 MiB store')) $true
+            $previous = -1
+            foreach ($marker in @('Firmware bundle to install: v1.10+abcdef1234',
+                'old smaller store (2.375 MiB', 'First install (new board, or full re-provision;',
+                'After the erase, the board will have the small 2.375 MiB store', 'Type ERASE to erase the whole internal flash')) {
+                $index = $run.Transcript.IndexOf($marker)
+                Assert-Equal ($index -gt $previous) $true
+                $previous = $index
+            }
             Assert-Equal ($run.Commands[-2].Arguments -contains 'erase-flash') $true
             Assert-Equal ($run.Commands[-1].Arguments -contains 'write-flash') $true
-            # Malformed partitions.bin (even with matching manifest SHA-256) fails before any prompt, backup or erase.
-            $m = New-Fixture -PartitionBytes $badMd5; Save-Fixture $m
-            $run = Invoke-MockedFlash @{ FirstInstall = $true } @('', 'ERASE')
-            Assert-Equal $run.Rejected $true
-            Assert-Equal $run.Commands.Count 0
-            Assert-Equal $global:flashTestAnswers.Count 2
+
+            foreach ($case in $malformed.GetEnumerator()) {
+                $m = New-Fixture -PartitionBytes $case.Value
+                $m.kind = 'normal'; Save-Fixture $m
+                foreach ($mode in @(@{ FirstInstall = $true }, @{}, @{ Cleanup = $true })) {
+                    $run = Invoke-MockedFlash $mode @('yes', '', 'ERASE') -Acquire
+                    Assert-Equal $run.Rejected $true
+                    Assert-Equal $run.ErrorMessage 'Invalid firmware manifest, partition table, unsafe offsets, kind, size or checksum.'
+                    Assert-Equal $run.Commands.Count 0
+                    Assert-Equal $global:flashTestDownloadCalls 0
+                    Assert-Equal $global:flashTestPromptCalls 0
+                }
+            }
+            foreach ($case in $unrecognised.GetEnumerator()) {
+                $m = New-Fixture -PartitionBytes $case.Value
+                $m.kind = 'normal'; Save-Fixture $m
+                $run = Invoke-MockedFlash @{ FirstInstall = $true } @('', 'ERASE') -Acquire
+                Assert-Equal $run.Rejected $true
+                Assert-Equal $run.ErrorMessage 'First install refused: the partition table is not one this helper ships. Rebuild the bundle from a supported release.'
+                Assert-Equal $run.Commands.Count 0
+                Assert-Equal $global:flashTestDownloadCalls 0
+                Assert-Equal $global:flashTestPromptCalls 0
+                foreach ($mode in @(@{}, @{ Cleanup = $true })) {
+                    $run = Invoke-MockedFlash $mode @()
+                    Assert-Equal $run.Rejected $false
+                    Assert-Equal ($run.Transcript.Contains("WARNING: Bundle partition layout is unrecognised. This run will update only the app and keep the board's current partition layout.")) $true
+                    Assert-Equal $run.Commands.Count 3
+                    Assert-Equal ($run.Commands[-1].Arguments -contains 'write-flash') $true
+                    $images = $run.Commands[-1].Arguments | Where-Object { $_ -match '\.bin$' }
+                    Assert-Equal ([IO.Path]::GetFileName(($images -join ','))) 'app.bin'
+                    Assert-Equal (@($images).Count) 1
+                    Assert-Equal $global:flashTestPromptCalls 0
+                }
+            }
             $m = New-Fixture; Save-Fixture $m
             [IO.File]::WriteAllBytes((Join-Path $folder 'app.bin'), [byte[]]@(1, 2, 3))
             Assert-Rejected { & $scriptPath @options }
             Assert-Equal (@(Get-ChildItem $folder -Directory -Filter 'tracker-flash-*').Count) 0
         } finally {
             $env:TEMP = $savedTemp
-            Remove-Item Function:\Read-Host -ErrorAction SilentlyContinue
-            Remove-Variable flashTestAnswers -Scope Global -ErrorAction SilentlyContinue
+            Remove-Item Function:\Read-Host, Function:\Invoke-WebRequest -ErrorAction SilentlyContinue
+            Remove-Variable flashTestAnswers, flashTestPromptCalls, flashTestDownloadCalls -Scope Global -ErrorAction SilentlyContinue
             Remove-Item Env:\FLASH_TEST_LOG, Env:\FLASH_TEST_FAILURE, Env:\FLASH_TEST_MAJOR -ErrorAction SilentlyContinue
         }
     }

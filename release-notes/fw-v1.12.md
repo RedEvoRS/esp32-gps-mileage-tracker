@@ -1,1 +1,17 @@
-Firmware **v1.12** for the LilyGO **T-Beam Supreme** with the u-blox **MAX-M10S** GPS makes no changes to the tracker's behaviour; it ships updated PC flash helpers and documentation fixes. Both flash helpers (`flash.ps1` and `flash.sh`) now print the firmware version and internal trip store size from the bundle's partition table before any first-install prompt or `ERASE` confirmation, reject malformed or truncated partition tables before backup or erase, describe a first install as moving to the larger 6.375 MiB store only when the bundle provides it, and warn before `ERASE` if a bundle would leave the old 2.375 MiB store (or an unrecognised size). The documentation also corrects the first-install recovery guidance: if a board boots without its enrolled microSD card after a first install, diagnostics stay local and no revision state is written, so powering off, inserting the original card and booting again still restores diagnostics automatically; manual re-enrollment is needed only if the card is lost or that boot does not restore a current snapshot in Device health. No server update is needed.
+Firmware **v1.12** for the LilyGO **T-Beam Supreme** with the u-blox **MAX-M10S**
+GPS ships updated PC flash helpers and documentation. The tracker firmware
+behavior is unchanged. No server update is needed.
+Both flash helpers (`flash.ps1` and `flash.sh`) validate the partition table
+before setting up esptool or showing any flashing prompts. On the SSH download
+path, server selection and authentication can prompt before the bundle arrives.
+The helpers show the firmware version from `manifest.json` and the recognised
+internal trip store size from `partitions.bin` before asking about first install.
+First install accepts either supported table. The current table gives the
+6.375 MiB store. The older table gives the 2.375 MiB store and triggers a warning
+before the `ERASE` prompt. With a structurally valid but unrecognised table,
+the helpers refuse first install and warn on app-only updates and cleanup.
+Use a **normal build** to re-provision an already enrolled tracker. If that
+build boots without the enrolled microSD card after erase-all, diagnostics stay
+local and no revision state is written. Power off, insert the original card and
+boot again to restore diagnostics. Use manual re-enrollment if the card is lost
+or Device health still does not show a current snapshot after that boot.

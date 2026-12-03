@@ -25,15 +25,15 @@ Supreme: pins, rails, PMU power-off and USB wake were bench-checked
 2026-10-18. Stage 4 stores trips on the microSD card, with the internal
 LittleFS partition as fallback (6.375 MiB on the new layout, about 15 h of
 driving; app-only updates keep the installed layout). To enlarge an existing
-board's store, upload or back up internal trips first. First install erases
-internal trips, the trip counter and NVS/LittleFS diagnostics metadata; keep
-the enrolled microSD card inserted for the first boot so enrollment restores
-automatically. A boot without the card keeps diagnostics local and writes no
-revision state, so powering off, inserting the original card and booting
-again still restores it; only if the card is lost or that boot doesn't
-restore diagnostics, re-enroll manually via `secrets.h` (the server builder
-only builds enrollment ID 1); see Snapshot enrollment below. The card was bench-checked
-2026-10-18, and by 2026-10-20 two real drives were recorded on it and read
+board's store, upload or back up internal trips first. Use a normal build
+to re-provision an enrolled tracker. First install erases internal trips,
+the trip counter and NVS/LittleFS diagnostics metadata. Keep the enrolled
+microSD card inserted for the first boot so enrollment restores automatically.
+On a normal build, a boot without the card keeps diagnostics local and writes
+no revision state. Power off, insert the original card and boot again. If the
+card is lost or that boot still doesn't restore diagnostics, use the manual
+`secrets.h` recovery procedure under Snapshot enrollment below. The card was
+bench-checked 2026-10-18, and by 2026-10-20 two real drives were recorded on it and read
 back on a PC. The server was deployed on Debian 13 with `server/install.sh`
 on 2026-10-20; `install.sh --check` passed. The first real uploads from SD
 succeeded on 2026-10-21 (UTC), using main commit `a358eaf`'s Stage 4 debug

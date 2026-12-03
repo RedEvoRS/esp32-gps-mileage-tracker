@@ -178,9 +178,10 @@ with BOOT released only if the board stays in download mode.
   untouched. The erase lets Stage 4 provision its internal trip filesystem;
   see [first-flash behavior](#first-flash-on-a-new-board).
 - **Update an installed tracker:** update/build on the server first, then
-  rerun the script without the first-install flag and answer **no** at that
-  prompt. This writes only the app, preserving NVS, internal trips and SD
-  trips. It does not update the partition table or bootloader. WiFi/address/token
+  rerun the script without the first-install flag and answer **no** if asked.
+  If the bundle has an unrecognised partition layout, the helper warns and
+  proceeds with an app-only update. An app-only update preserves NVS,
+  internal and SD trips, the partition table, and the bootloader. WiFi/address/token
   changes need another server build and flash; the builder asks for settings
   each time. Never use first install for a routine update.
 - **One-time enrollment cleanup:** for a new board and fresh card with no
@@ -954,9 +955,10 @@ board first installed with v1.00–v1.10, see
 **Erase-all also wipes the board's settings memory (NVS):** the trip
 counter (`tripno`), diagnostic journal boot counter and consumed enrollment
 ID (`diag/enroll`) and revision recovery witness (`diag/revstate`), among other
-settings. An intact enrolled SD card can restore the missing witness and seed
-the erased LittleFS journal automatically; ready mounted copies must agree on
-their recovery epoch. A suspended card alone stays blocked. Erasing loses any
+settings. With a normal build, an intact enrolled SD card can restore the
+missing witness and seed the erased LittleFS journal automatically. Ready
+mounted copies must agree on their recovery epoch. A suspended card alone
+stays blocked. Erasing loses any
 record that a card was stale: it may send history with low revisions while
 Device health stays old, or hit a revision conflict that requires re-enrollment.
 Keep erase disabled for updates and check Device health after any erase.
@@ -964,7 +966,9 @@ Keep erase disabled for updates and check Device health after any erase.
 If `DIAGNOSTICS_ENROLLMENT_ID`
 and `DIAGNOSTICS_STATUS_HIGH_WATER` are still defined in `secrets.h`, the
 next boot can consume that ID again and re-enroll from its possibly stale
-high-water value. Follow [deployment Step 8](../DEPLOY_DEBIAN.md#one-time-diagnostics-enrollment),
+high-water value. With the card absent and writable LittleFS, it can write a
+new epoch to NVS and LittleFS. That NVS witness controls revision allocation
+when the card returns. Follow [deployment Step 8](../DEPLOY_DEBIAN.md#one-time-diagnostics-enrollment),
 then remove both defines after the first successful diagnostics upload and
 reflash with erase disabled. If automatic recovery is blocked after an erase,
 read a fresh server high-water and local revision bounds, then choose a higher
@@ -1000,9 +1004,9 @@ do not enable format-on-mount-failure.
 Boards first installed with firmware v1.00–v1.10 keep their 2.375 MiB internal
 trip store (about 5–6 hours of driving without an SD card) through app-only
 updates. Boards first installed with v1.11 or later already have the 6.375 MiB
-store and can skip this section. To enlarge the smaller store, use a v1.11 or
-later build and follow the
-[first Stage 4 flash procedure](#first-flash-on-a-new-board)
+store and can skip this section. To enlarge the smaller store on an enrolled
+tracker, use a normal v1.11 or later build (without the enrollment defines)
+and follow the [first Stage 4 flash procedure](#first-flash-on-a-new-board)
 (`-FirstInstall` / `--first-install` in the flash helper).
 
 Before reinstalling, **upload or back up any trips still on internal
@@ -1013,11 +1017,10 @@ against stale or conflicting cards. It leaves the microSD card alone.
 after the first install: an intact enrolled card restores diagnostics
 enrollment automatically and seeds the freshly provisioned internal flash.
 Once that boot connects, check **Device health** for a newly received
-current snapshot. If you boot without the card after the first install,
-diagnostics stay local on the board and no revision state is written to
-internal flash, so you do not need to re-enroll yet: power off cleanly,
-insert the original enrolled card, boot again and check **Device health**
-for a snapshot from that boot. Use the
+current snapshot. If the normal build boots without the card after the first
+install, diagnostics stay local on the board and no revision state is written
+to internal flash. Power off cleanly, insert the original enrolled card, boot
+again and check **Device health** for a snapshot from that boot. Use the
 [diagnostics recovery procedure](../DIAGNOSTICS.md#snapshot-revision-enrollment-and-recovery)
 only if the card is lost or that boot still does not restore diagnostics
 (for example from a damaged, stale or suspended card). Because the server
