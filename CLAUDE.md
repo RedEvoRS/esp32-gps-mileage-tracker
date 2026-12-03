@@ -28,9 +28,11 @@ driving; app-only updates keep the installed layout). To enlarge an existing
 board's store, upload or back up internal trips first. First install erases
 internal trips, the trip counter and NVS/LittleFS diagnostics metadata; keep
 the enrolled microSD card inserted for the first boot so enrollment restores
-automatically (without it or if Device health stays stuck, re-enroll manually
-via `secrets.h`, as the server builder only builds enrollment ID 1); see
-Snapshot enrollment below. The card was bench-checked
+automatically. A boot without the card keeps diagnostics local and writes no
+revision state, so powering off, inserting the original card and booting
+again still restores it; only if the card is lost or that boot doesn't
+restore diagnostics, re-enroll manually via `secrets.h` (the server builder
+only builds enrollment ID 1); see Snapshot enrollment below. The card was bench-checked
 2026-10-18, and by 2026-10-20 two real drives were recorded on it and read
 back on a PC. The server was deployed on Debian 13 with `server/install.sh`
 on 2026-10-20; `install.sh --check` passed. The first real uploads from SD

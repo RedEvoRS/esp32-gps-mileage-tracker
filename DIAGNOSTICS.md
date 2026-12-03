@@ -179,10 +179,14 @@ ready journals are present, their epochs must agree. A suspended copy alone
 stays blocked, an older epoch cannot authorize allocation after adoption, and
 an NVS read error never counts as a missing key. An intact enrolled card can
 therefore continue without re-enrollment and seed the erased internal flash.
-With no ready copy, disagreeing epochs or suspension in the adopted epoch,
-recover explicitly using the manual `secrets.h` procedure above (the server
-firmware builder only builds enrollment ID 1 for fresh boards and cannot
-build a recovery image).
+If the board boots without the card after an erase-all, it finds no ready
+copy, writes no revision state to NVS or LittleFS, and keeps diagnostics
+local; power off, insert the original enrolled card, boot again and check
+Device health for a snapshot from that boot. Use the manual `secrets.h`
+recovery procedure above only if the card is lost, that boot still does not
+restore diagnostics, or mounted copies have disagreeing epochs or suspension
+in the adopted epoch (the server firmware builder only builds enrollment ID 1
+for fresh boards and cannot build a recovery image).
 
 Erasing NVS loses evidence that an absent card was stale or missed a conflict.
 A stale enrolled card may then issue low revisions: the server accepts history

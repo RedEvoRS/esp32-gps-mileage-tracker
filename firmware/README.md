@@ -1013,14 +1013,17 @@ against stale or conflicting cards. It leaves the microSD card alone.
 after the first install: an intact enrolled card restores diagnostics
 enrollment automatically and seeds the freshly provisioned internal flash.
 Once that boot connects, check **Device health** for a newly received
-current snapshot. If you boot without an intact enrolled card, re-enrollment
-is needed; if Device health stays old or stuck (for example from a stale or
-suspended card), follow the
-[diagnostics recovery procedure](../DIAGNOSTICS.md#snapshot-revision-enrollment-and-recovery).
-Because the server firmware builder only builds enrollment ID 1 for fresh
-boards and cannot build a recovery image, re-enrollment uses the manual
-`secrets.h` source-build route with a higher enrollment ID and verified
-high-water.
+current snapshot. If you boot without the card after the first install,
+diagnostics stay local on the board and no revision state is written to
+internal flash, so you do not need to re-enroll yet: power off cleanly,
+insert the original enrolled card, boot again and check **Device health**
+for a snapshot from that boot. Use the
+[diagnostics recovery procedure](../DIAGNOSTICS.md#snapshot-revision-enrollment-and-recovery)
+only if the card is lost or that boot still does not restore diagnostics
+(for example from a damaged, stale or suspended card). Because the server
+firmware builder only builds enrollment ID 1 for fresh boards and cannot
+build a recovery image, that recovery uses the manual `secrets.h`
+source-build route with a higher enrollment ID and verified high-water.
 
 An **Arduino IDE** (or `arduino-cli`) upload writes the new partition table
 (and bootloader) without any backup or erase, even with **Erase All Flash
