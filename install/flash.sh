@@ -136,7 +136,7 @@ Default update and --cleanup write only the app and never erase settings or trip
 They try automatic USB download mode first; if it fails, follow the BOOT/RESET prompt.
 --first-install: verified double 8 MB backup, type ERASE, erase all flash, write four parts.
 First installs always use the manual BOOT/RESET download-mode prompt.
-Use for a new board, or moving an existing tracker to the larger internal store
+Use for a new board, or an intentional full re-provision
 (erases its settings, internal trips and trip counter; SD is untouched).
 Never for a routine update.
 --first-install --skip-backup: re-provision a board already backed up; still type ERASE.
@@ -194,7 +194,7 @@ HELP
     printf 'Tracker flash (%s). Keep the LoRa antenna attached; use a USB data cable.\n' "$(flash_label "$RELEASE_TAG")"
     printf 'Close serial monitors. The port can change in download mode.\n'
     if [ "$first" != true ] && [ "$cleanup" != true ] && [ "$dry" != true ]; then
-        value=$(flash_prompt 'First install (new board, or moving to the larger internal store; never for a routine update)? Backup, full erase, write four parts? [y/N]: ')
+        value=$(flash_prompt 'First install (new board, or full re-provision; never for a routine update)? Backup, full erase, write four parts? [y/N]: ')
         case $value in y|Y|yes|YES) first=true ;; esac
     fi
     if [ "$first" = true ]; then flash_download_mode; fi
@@ -241,7 +241,7 @@ HELP
             printf 'Keep the full-flash backup privately outside the repo: %s (may contain factory device keys, WiFi credentials or upload token).\n' "$backup"
         else printf 'Skipping full-flash backup: re-provision only a board you already backed up.\n'; fi
         printf 'WARNING: This wipes everything on the board internal flash, including settings (trip counter, diagnostics enrollment record) and any trips on internal flash.\n'
-        printf 'Use this for a new board, or when moving an existing tracker to the larger internal store after uploading or backing up any internal trips. Never for a routine update; use the default update instead.\n'
+        printf 'Use this for a new board, or an intentional full re-provision after uploading or backing up any internal trips. Never for a routine update; use the default update instead.\n'
         printf 'Trips on the SD card are not touched. On an existing tracker, keep the enrolled SD card in for the first boot, then check Device health.\n'
         if [ "$dry" = true ]; then
             printf 'DRY RUN: A real first install requires typing ERASE. Backup verification is skipped only with explicit skip-backup.\n'

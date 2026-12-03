@@ -467,11 +467,9 @@ replaces its output, and a normal build removes stale cleanup images.
 Finish a pending enrollment cleanup before rebuilding. Then run the printed
 flash command on your PC, without `-FirstInstall` / `--first-install`, and
 answer **no** to first install. App-only updates preserve settings, trips
-and the existing partition layout. To move an existing board from the
-original 2.375 MiB internal store to 6.375 MiB instead, follow
-[Using the larger internal store](firmware/README.md#using-the-larger-internal-store)
-(upload or back up internal trips first, keep the enrolled microSD card in
-for the first boot, then check Device health).
+and the existing partition layout. To enlarge the 2.375 MiB internal trip
+store on a board first installed with firmware v1.00–v1.10, follow
+[Using the larger internal store](firmware/README.md#using-the-larger-internal-store).
 Always update the server before installing newer firmware.
 
 For a specific release, download that release's `setup.sh` rather than
@@ -1219,12 +1217,7 @@ see [README Step 2](README.md#step-2--flash-the-tracker) and the
 [full flash guide](firmware/README.md#flash-from-the-server-build).
 First install verifies a full 8 MB flash backup, requires typing `ERASE`,
 erases all internal flash and writes four parts. Routine updates are
-app-only; never choose first install for a routine update. Use first install
-on an existing tracker only when deliberately moving to the
-[larger internal store](firmware/README.md#using-the-larger-internal-store)
-after uploading or backing up any internal trips, keeping the enrolled
-microSD card inserted for the first boot and checking Device health
-afterward.
+app-only. Never choose first install for a routine update.
 
 For a fresh device/card with no saved server snapshot revision, the builder
 prepares one-use enrollment values and a separate cleanup image. After the
@@ -1295,13 +1288,9 @@ see [First flash on a new board](firmware/README.md#first-flash-on-a-new-board).
 Later uploads with erase disabled keep trips on the card, preserve NVS (the
 board's settings memory, including trip numbering and the diagnostic boot
 counter), and keep internal trips on a board that already uses the current
-partition table. **Warning for existing boards on the original layout:** the
-first v1.11 (or later) upload from the Arduino IDE (or `arduino-cli`) writes
-the new partition table and bootloader with no backup and tries to grow
-LittleFS in place; if growing fails, the internal store is preserved as
-unavailable rather than formatted. Upload or back up any internal trips first,
-or use the backed-up first-install procedure in
-[Using the larger internal store](firmware/README.md#using-the-larger-internal-store).
+partition table. The IDE rewrites the table even with erase disabled, so
+[upload or back up internal trips first](firmware/README.md#using-the-larger-internal-store)
+on a board that still uses the v1.00–v1.10 table.
 Erase-all wipes NVS and internal trips, so back up existing data before using
 it again.
 
@@ -2658,8 +2647,7 @@ in, so update `secrets.h` and reflash (Step 8). The firmware guide's
 output. Trips recorded meanwhile wait on the board, but once its storage
 fills it stops recording. On the microSD card it can hold far more
 than any realistic gap between uploads; without a usable card, internal
-flash fallback holds about 15 hours of driving with the 6.375 MiB layout
-or about 5–6 hours with the original layout, then recording stops.
+flash fallback holds about 15 hours of driving.
 
 **Compose says `INGEST_AUTH_TOKEN` is unset** — `.env` must sit next to
 `docker-compose.yml` in `~/mileage-tracker/`, not inside `mileage-ingest/`.

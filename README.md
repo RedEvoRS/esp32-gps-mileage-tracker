@@ -89,9 +89,8 @@ through a self-hosted ntfy notification service.
 every code.
 
 If no card mounts at boot, the board stores trips in its internal flash
-instead and uploads them from there. The 6.375 MiB fallback on a newly
-provisioned Supreme holds about 15 hours of driving between uploads.
-Boards still using the original layout hold about 5–6 hours.
+instead and uploads them from there. The 6.375 MiB internal fallback holds
+about 15 hours of driving between uploads.
 If the board detects that the card has stopped responding while it
 runs, new trips use internal flash, if available, until restart; the current
 trip stays on the card for recovery.
@@ -377,23 +376,20 @@ Both scripts copy your private firmware from the server over SSH and check
 its hashes. `--server '<alias>'` works on macOS/Linux too. Each script
 asks whether this is a first install.
 
-**First install (new board, or moving an existing tracker to the larger
-internal store):** answer **yes**, then:
+**First install (new board):** answer **yes**, then:
 
 1. When asked, put the board in download mode: hold **BOOT**, plug in USB
    (or tap **RESET**), wait 2–3 seconds, then release BOOT.
 2. Select the port (`COMx` on Windows; it can change in download mode).
 3. The script backs up the full 8 MB internal flash, reading it twice to
-   check the copies match (saving the factory image on a new board, or the
-   existing flash before changing layouts). Keep the backup private and
-   outside the repo: it may contain factory device keys, WiFi credentials or
+   check the copies match. Keep this factory image private and outside the
+   repo because it may contain factory device keys, WiFi credentials or
    your upload token.
 4. Type **`ERASE`** to confirm. This wipes all internal flash, including
    settings, the trip counter and any trips stored there, then writes the
    firmware. The SD card is not touched.
 
-**Updates (the board already runs this tracker's firmware; to move it to the
-larger internal store, use First install above instead):**
+**Updates:**
 
 1. Before you answer the first-install question, plug the board into the PC
    with a USB data cable and let it run normally. Don't hold any buttons. A
@@ -492,22 +488,13 @@ Update the server first, so it understands the new firmware's diagnostics.
 
 1. Rerun **Step 1 on the server**, accept the firmware build, and confirm
    your settings. Your configuration and trips are kept.
-2. Rerun **Step 2 on your PC** and answer **no** to first install. A normal
-   update writes only the app and keeps the existing partition layout.
+2. Rerun **Step 2 on your PC** and answer **no** to first install to update
+   only the app.
    Don't use `-FirstInstall` / `--first-install` for routine updates: it
    erases the board's settings and internal trips.
 
-To get the larger internal store on a board with the original layout,
-upload or back up any trips still on internal flash first. Then use the
-[first-install procedure](firmware/README.md#using-the-larger-internal-store)
-with the new build. This erases internal flash, including queued internal
-trips, the trip counter and the internal-flash diagnostics record. Keep the
-enrolled microSD card inserted for the first boot so diagnostics can restore
-automatically, then check **Device health** for a current snapshot. Without
-an intact enrolled card, or if Device health stays stuck, follow the
-[diagnostics recovery procedure](DIAGNOSTICS.md#snapshot-revision-enrollment-and-recovery)
-(re-enrollment needs the manual `secrets.h` route, because the server
-builder only builds enrollment ID 1 for fresh boards).
+Boards first installed with firmware v1.00–v1.10 keep their 2.375 MiB internal
+trip store through updates (see [Using the larger internal store](firmware/README.md#using-the-larger-internal-store) to enlarge it).
 
 See the [update runbook](DEPLOY_DEBIAN.md#updating).
 

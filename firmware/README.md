@@ -162,13 +162,11 @@ confirmation once without automatic reset and stops if that also fails.
 After writing, it requests a hard reset to run the program; press RESET
 with BOOT released only if the board stays in download mode.
 
-- **First install (new board, or moving an existing tracker to the larger
-  internal store):** use `-FirstInstall` / `--first-install`, or answer yes
-  at the first-install prompt. The script reads all 8 MB of internal flash
-  twice (saving the factory image on a new board, or the existing flash
-  before changing layouts as `supreme-flash-<timestamp>.bin`), verifies the
-  sizes and matching hashes/content, and stops before any erase/write if
-  verification fails. Windows retries failed reads in smaller pieces for the
+- **First install (new board):** use `-FirstInstall` / `--first-install`, or
+  answer yes at the first-install prompt. The script reads all 8 MB of
+  internal flash twice, saves the factory image as `supreme-flash-<timestamp>.bin`,
+  and checks that both copies are the expected size and match. If verification
+  fails, the script stops before erasing or writing flash. Windows retries failed reads in smaller pieces for the
   native-USB read quirk. The default backup location is
   `mileage-tracker-backups` under your PC home directory; the script asks
   for the location and prints the saved path. Keep it outside the repo: it
@@ -178,16 +176,7 @@ with BOOT released only if the board stays in download mode.
   trips and settings in nonvolatile storage (NVS), including the trip
   counter and internal-flash diagnostics record, are erased. The SD card is
   untouched. The erase lets Stage 4 provision its internal trip filesystem;
-  see [first-flash behavior](#first-flash-on-a-new-board) and
-  [using the larger internal store](#using-the-larger-internal-store). On an
-  existing enrolled board, keep the intact enrolled microSD card inserted
-  for the first boot so diagnostics can restore without re-enrollment, then
-  check **Device health** for a current snapshot. Without the card, or if
-  diagnostics stay stuck (erasing also loses stale-card/conflict
-  protection), follow
-  [revision recovery](../DIAGNOSTICS.md#snapshot-revision-enrollment-and-recovery)
-  via the manual `secrets.h` route (the server builder only builds
-  enrollment ID 1).
+  see [first-flash behavior](#first-flash-on-a-new-board).
 - **Update an installed tracker:** update/build on the server first, then
   rerun the script without the first-install flag and answer **no** at that
   prompt. This writes only the app, preserving NVS, internal trips and SD
@@ -655,10 +644,10 @@ hardware; they do not record trips. **Leave Stage 4 installed for use in
 the car.** For routine Stage 4 updates, use the flash helper's app-only
 mode to preserve internal trips, settings and the installed table. An
 Arduino IDE (or `arduino-cli`) upload writes the sketch's bootloader and
-new partition table without taking any backup or erasing flash, even with
-**Erase All Flash Before Sketch Upload → Disabled**. See the
-[larger internal store](#using-the-larger-internal-store) before changing
-the table on an existing board. Reflashing does not erase trips on the card.
+partition table without taking any backup or erasing flash, even with
+**Erase All Flash Before Sketch Upload → Disabled**. For a board first
+installed with v1.00–v1.10, read [Using the larger internal store](#using-the-larger-internal-store)
+before uploading from the IDE. Reflashing does not erase trips on the card.
 
 #### Firmware versions and releases
 
@@ -884,9 +873,8 @@ Before flashing:
 2. **Partitions are handled for you.** The sketch's `partitions.csv` gives
    a 1.5 MiB app partition and 6.375 MiB internal LittleFS fallback, with no
    over-the-air firmware update slot (no OTA). It overrides **Tools →
-   Partition Scheme**. Internal fallback holds about 15 hours of driving
-   with the new table or 5–6 hours with the original table. The
-   [microSD card](#microsd-card) holds far more. A full trip store ends the
+   Partition Scheme**. Internal fallback holds about 15 hours of driving.
+   The [microSD card](#microsd-card) holds far more. A full trip store ends the
    current trip and prevents another until space is freed.
 
    <a id="stage-4-size-check"></a>
@@ -957,11 +945,9 @@ will not overwrite non-erased data merely because it cannot mount it.
 
 The standalone `install/flash.ps1 -FirstInstall` / `install/flash.sh --first-install`
 performs the same one-time erase after a verified full-flash backup and an
-exact `ERASE` confirmation, then writes the four firmware parts. Use the
-default app-only update (or cleanup) for routine updates on a tracker
-already running this project; use first install on an existing tracker only
-when deliberately moving to the
-[larger internal store](#using-the-larger-internal-store).
+exact `ERASE` confirmation, then writes the four firmware parts. Never use
+first install for a routine update. To enlarge the internal trip store on a
+board first installed with v1.00–v1.10, see [Using the larger internal store](#using-the-larger-internal-store).
 
 **Erase-all also wipes the board's settings memory (NVS):** the trip
 counter (`tripno`), diagnostic journal boot counter and consumed enrollment
@@ -1009,16 +995,18 @@ do not enable format-on-mount-failure.
 
 #### Using the larger internal store
 
-The flash helper's normal update writes only the app. An existing tracker
-with the original layout still has 2.375 MiB of internal trip storage
-after an app-only update. To get 6.375 MiB, use a new build and follow the
-[first Stage 4 flash procedure](#first-flash-on-a-new-board) (`-FirstInstall`
+Boards first installed with firmware v1.00–v1.10 keep their 2.375 MiB internal
+trip store (about 5–6 hours of driving without an SD card) through app-only
+updates. Boards first installed with v1.11 or later already have the 6.375 MiB
+store and can skip this section. To enlarge the smaller store, use a v1.11 or
+later build and follow the [first Stage 4 flash procedure](#first-flash-on-a-new-board) (`-FirstInstall`
 / `--first-install` in the flash helper).
 
 Before reinstalling, **upload or back up any trips still on internal
 flash**. The full erase deletes those trips, resets the trip counter and
-erases NVS and the internal-flash diagnostics record. It leaves the microSD
-card alone. **Keep the enrolled microSD card inserted for the first boot**
+erases NVS and the internal-flash diagnostics record, including the protection
+against stale or conflicting cards. It leaves the microSD card alone.
+**Keep the enrolled microSD card inserted for the first boot**
 after the first install: an intact enrolled card restores diagnostics
 enrollment automatically and seeds the freshly provisioned internal flash.
 Once that boot connects, check **Device health** for a newly received
@@ -1063,8 +1051,7 @@ A FAT32 formatter on another operating system works too. Reinsert the card
 with the tracker switched off, then start it and check that it selects
 microSD again. The tracker never formats the card itself. Until the card
 passes the check, new trips go to internal flash if available. Flash holds
-about 15 hours of driving on the new layout or 5–6 hours on the original
-layout, so give it regular opportunities to upload.
+about 15 hours of driving, so give it regular opportunities to upload.
 
 For internal flash on a board that's been working, `LittleFS mount failed`
 doesn't mean the trips are gone. Keep format-on-mount-failure disabled. Before
