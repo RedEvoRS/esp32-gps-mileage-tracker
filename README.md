@@ -374,9 +374,12 @@ bash flash.sh --server '<user>@<host>'
 
 Both scripts copy your private firmware from the server over SSH and check
 its hashes. `--server '<alias>'` works on macOS/Linux too. Each script
-asks whether this is a first install.
+then asks this first-install question:
 
-**First install (new board):** answer **yes**, then:
+> First install (new board, or full re-provision; never for a routine
+> update)? Backup, full erase, write four parts? [y/N]
+
+**First install (new board):** answer **yes** (type `y`), then:
 
 1. When asked, put the board in download mode: hold **BOOT**, plug in USB
    (or tap **RESET**), wait 2–3 seconds, then release BOOT.
@@ -397,7 +400,9 @@ asks whether this is a first install.
    status cards. Close any serial monitor, such as the Arduino IDE's, that
    has the port open. The script looks for ports as soon as you answer and
    stops if it finds none.
-2. Answer **no** (or just press Enter).
+2. At the question **"First install (new board, or full re-provision; never
+   for a routine update)? … [y/N]"**, answer **no** (type `n`, or just press
+   Enter).
 3. If several ports are listed, type the number beside the tracker's port.
    Port names look like `COM5` on Windows (Espressif boards are usually
    listed first), `/dev/cu.usbmodem…` on macOS, or `/dev/ttyACM0` on Linux.
