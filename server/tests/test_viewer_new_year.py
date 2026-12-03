@@ -87,6 +87,18 @@ class NewYearTests(YearTestBase):
     def keep_moved(self, year=2026):
         return self.post(f'/admin/year/{year}/moved-removal/2027-01/removed/restore', confirm='yes')
 
+    def test_moved_trip_with_both_saved_kinds_allocates_once(self):
+        key = self.recording()
+        self.assertEqual(self.annotate(key, category='business').status_code, 302)
+        self.assertEqual(self.post(f'/trip/{key}/remove', reason='Example duplicate').status_code, 302)
+        (self.data / '2027-01').rename(self.data / '2027-02')
+        with patch.object(self.viewer, '_year_allocation', wraps=self.viewer._year_allocation) as allocate:
+            (trip,), (warning,) = self.viewer.load_trips()
+        allocate.assert_called_once()
+        self.assertEqual([item['kind'] for item in warning['saved_items']], ['annotations', 'removals'])
+        for item in warning['saved_items']:
+            self.assertEqual(item['trips'][0]['year_shares'], trip['year_shares'])
+
     def check_moved_saved_years(self, shares):
         old_annotation, old_removal = self.moved_saved_recordings(
             segments=self.MOVED if len(shares) == 1 else None)
@@ -191,14 +203,15 @@ class NewYearTests(YearTestBase):
                 (self.data / (key + '.gpx')).unlink()
         # Model a GPX read failure on both platforms without relying on chmod
         # (which is ineffective on Windows and for privileged Linux users).
-        original_read = type(self.data).read_bytes
+        original_open = self.viewer.trip_merges.open_checked_file
 
-        def read_bytes(path):
+        def read(root, path, *args, **kwargs):
             if path in {self.data / (key + '.gpx') for key in current_keys}:
                 raise PermissionError('Synthetic unreadable GPX')
-            return original_read(path)
+            return original_open(root, path, *args, **kwargs)
 
-        guard = patch.object(type(self.data), 'read_bytes', read_bytes) if damage == 'unreadable' else nullcontext()
+        guard = (patch.object(self.viewer.trip_merges, 'open_checked_file', read)
+                 if damage == 'unreadable' else nullcontext())
         with guard:
             for key in current_keys:
                 trip = self.trip(key)
