@@ -79,7 +79,7 @@ tracker_flash() (
         esac
     }
     flash_validate() {
-        local dir=$1 cleanup=$2 name offset file digest start size end previous=0
+        local dir=$1 cleanup=$2 name offset file digest start size end previous=0 rows count=0
         [ -f "$dir/manifest.json" ] && [ ! -L "$dir/manifest.json" ] || return 1
         jq -e '
           def hex: type == "string" and test("^0x[0-9a-fA-F]{1,8}$");
@@ -99,6 +99,9 @@ tracker_flash() (
         [ "$cleanup" != true ] || [ "$(jq -r .kind "$dir/manifest.json")" = normal ] || return 1
         # These are safety fences from the Supreme sketch's partitions.csv,
         # not flashing offsets. The actual offsets always come from the manifest.
+        # Capture the list first: a failed jq inside a process substitution
+        # would look like an empty list and skip every check below.
+        rows=$(flash_parts "$dir" true) || return 1
         while IFS=$'\t' read -r name offset file digest; do
             [ -f "$dir/$file" ] && [ ! -L "$dir/$file" ] || return 1
             [ "$(flash_hash "$dir/$file")" = "$(printf '%s' "$digest" | tr 'A-F' 'a-f')" ] || return 1
@@ -111,7 +114,9 @@ tracker_flash() (
                 app) [ "$start" -eq $((0x10000)) ] && [ "$end" -le $((0x190000)) ] || return 1 ;;
             esac
             previous=$end
-        done < <(flash_parts "$dir" true)
+            count=$((count + 1))
+        done <<< "$rows"
+        [ "$count" -eq 4 ] || return 1
         flash_partition_layout "$dir/partitions.bin"
     }
     flash_parts() {
@@ -260,6 +265,22 @@ HELP
         value=$(flash_prompt 'First install (new board, or full re-provision; never for a routine update)? Backup, full erase, write four parts? [y/N]: ')
         case $value in y|Y|yes|YES) first=true ;; esac
     fi
+    # Build the complete write command now, before any backup or erase, from
+    # the validated manifest. Any failed read stops here with nothing written.
+    local part_list write_parts=() name offset file digest flash_mode flash_freq flash_size expected_parts=1
+    [ "$first" != true ] || expected_parts=4
+    part_list=$(flash_parts "$temp/payload" "$first") || flash_die 'Cannot read the firmware part list; nothing erased or written.'
+    while IFS=$'\t' read -r name offset file digest; do
+        [ -n "$name" ] && [ "$file" = "$name.bin" ] && [ -f "$temp/payload/$file" ] && [ ! -L "$temp/payload/$file" ] ||
+            flash_die 'Invalid firmware part list; nothing erased or written.'
+        write_parts+=("$offset" "$temp/payload/$file")
+    done <<< "$part_list"
+    [ "${#write_parts[@]}" -eq $((expected_parts * 2)) ] || flash_die 'Invalid firmware part list; nothing erased or written.'
+    if ! flash_mode=$(jq -r .flash_mode "$temp/payload/manifest.json") ||
+        ! flash_freq=$(jq -r .flash_freq "$temp/payload/manifest.json") ||
+        ! flash_size=$(jq -r .flash_size "$temp/payload/manifest.json"); then
+        flash_die 'Cannot read the firmware flash settings; nothing erased or written.'
+    fi
     if [ "$first" = true ]; then flash_download_mode; fi
     local ports=() candidate choice=''
     for candidate in /dev/cu.usbmodem* /dev/ttyACM*; do [ ! -e "$candidate" ] || ports+=("$candidate"); done
@@ -318,9 +339,7 @@ HELP
     else
         printf 'App-only update: settings, NVS trip counter, diag/enroll, LittleFS trips and SD trips are kept.\n'
     fi
-    local args=(--chip esp32s3 --port "$port" --before "$before" --after "$hard_reset" "$write_flash" "$mode_flag" "$(jq -r .flash_mode "$temp/payload/manifest.json")" "$freq_flag" "$(jq -r .flash_freq "$temp/payload/manifest.json")" "$size_flag" "$(jq -r .flash_size "$temp/payload/manifest.json")")
-    local name offset file digest
-    while IFS=$'\t' read -r name offset file digest; do args+=("$offset" "$temp/payload/$file"); done < <(flash_parts "$temp/payload" "$first")
+    local args=(--chip esp32s3 --port "$port" --before "$before" --after "$hard_reset" "$write_flash" "$mode_flag" "$flash_mode" "$freq_flag" "$flash_freq" "$size_flag" "$flash_size" "${write_parts[@]}")
     flash_command "${args[@]}"
     printf 'The write requests a hard reset to run the sketch. If it stays in download mode, press RESET once with BOOT released.\n'
     if [ "$first" = true ]; then

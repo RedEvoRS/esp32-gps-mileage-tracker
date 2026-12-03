@@ -456,6 +456,36 @@ elif ("erase-flash" in args or "erase_flash" in args) and os.environ["FLASH_TEST
         self.assertNotEqual(code, 0, output)
         self.assertFalse(any("write-flash" in c for c in commands))
 
+    def test_failed_part_list_read_blocks_backup_erase_and_write(self):
+        # A failed jq part-list read must stop the helper. It must never look
+        # like an empty list that skips the checksum and offset checks (call 1,
+        # validation) or reach the backup and erase before the write list is
+        # known (call 2, the write command).
+        real_jq = shutil.which("jq")
+        counter = self.folder / "jq-calls.txt"
+        wrapper = self.folder / "jq"
+        for failing_call in (1, 2):
+            for options in (["--first-install"], ["--first-install", "--dry-run"], []):
+                with self.subTest(failing_call=failing_call, options=options):
+                    counter.write_text("0", encoding="ascii")
+                    wrapper.write_text(
+                        "#!/bin/sh\n"
+                        'case "$*" in *sort_by*)\n'
+                        f'    n=$(($(cat "{counter}") + 1)); echo "$n" > "{counter}"\n'
+                        f'    [ "$n" -ne {failing_call} ] || exit 5 ;;\n'
+                        "esac\n"
+                        f'exec "{real_jq}" "$@"\n', encoding="ascii")
+                    wrapper.chmod(0o700)
+                    try:
+                        code, output, commands = self.interactive(options, "\nERASE\n")
+                    finally:
+                        wrapper.unlink()
+                    self.assertNotEqual(code, 0, output)
+                    self.assertEqual(counter.read_text(encoding="ascii").strip(), str(failing_call))
+                    for word in ("read-flash", "erase-flash", "write-flash", "chip-id"):
+                        self.assertNotIn(word, output)
+                        self.assertFalse(any(word in arg for command in commands for arg in command), commands)
+
     def test_update_cleanup_never_erase_and_skip_requires_first(self):
         self.manifest["kind"] = "normal"
         self.save(self.manifest)
