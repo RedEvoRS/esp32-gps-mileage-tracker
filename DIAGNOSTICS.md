@@ -171,18 +171,29 @@ current authority. This assumes NVS and checked journal writes survive;
 rolling back NVS, downgrading firmware, restoring old media images or corruption
 of both metadata copies can defeat that protection.
 
-**Erase-all on an enrolled board:** this erases LittleFS and NVS, including the
-recovery witness `diag/revstate`, but leaves the SD card intact. When that key
-is genuinely missing, firmware adopts the recovery epoch from ready,
-nonsuspended mounted journals and saves it to NVS before allocating. If several
-ready journals are present, their epochs must agree. A suspended copy alone
+**Erase-all on an enrolled board:** use a normal firmware build (without
+the enrollment defines) to re-provision an already enrolled tracker. Erase-all
+clears LittleFS and NVS, including the recovery witness `diag/revstate`, and
+leaves the SD card intact. When that key is genuinely missing, the normal
+build adopts the recovery epoch from ready, nonsuspended mounted journals and
+saves it to NVS before allocating. If several ready journals are present,
+their epochs must agree. A suspended copy alone
 stays blocked, an older epoch cannot authorize allocation after adoption, and
 an NVS read error never counts as a missing key. An intact enrolled card can
 therefore continue without re-enrollment and seed the erased internal flash.
-With no ready copy, disagreeing epochs or suspension in the adopted epoch,
-recover explicitly using the manual `secrets.h` procedure above (the server
-firmware builder only builds enrollment ID 1 for fresh boards and cannot
-build a recovery image).
+If a normal build boots without the card after an erase-all, it finds no
+ready copy, writes no revision state to NVS or LittleFS, and keeps diagnostics
+local. Power off, insert the original enrolled card, boot again and check
+Device health for a snapshot from that boot. Use the manual `secrets.h`
+recovery procedure above only if the card is lost, that boot still does not
+restore diagnostics, or mounted copies have disagreeing epochs or suspension
+in the adopted epoch (the server firmware builder only builds enrollment ID 1
+for fresh boards and cannot build a recovery image).
+
+An enrollment build can reuse its ID after erase-all clears `diag/enroll`.
+With writable LittleFS and the card absent, it can create its own epoch in
+NVS and LittleFS. That NVS witness then controls revision allocation when the
+card returns.
 
 Erasing NVS loses evidence that an absent card was stale or missed a conflict.
 A stale enrolled card may then issue low revisions: the server accepts history

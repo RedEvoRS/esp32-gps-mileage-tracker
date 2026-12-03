@@ -13,27 +13,103 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
-from test_flash_partition_limits import PARTITION_TABLE_OFFSET, partition_regions
+from test_flash_partition_limits import PARTITION_TABLE_OFFSET, build_partition_table, partition_regions
 
 
 ROOT = Path(__file__).resolve().parents[1]
 REGIONS = partition_regions()
 APP_START, APP_END = REGIONS["factory"]
+LARGE_PARTITIONS = [
+    ("nvs", 1, 2, 0x9000, 0x5000),
+    ("otadata", 1, 0, 0xE000, 0x2000),
+    ("factory", 0, 0, 0x10000, 0x180000),
+    ("spiffs", 1, 0x82, 0x190000, 0x660000),
+    ("coredump", 1, 3, 0x7F0000, 0x10000),
+]
+OLD_PARTITIONS = [
+    ("nvs", 1, 2, 0x9000, 0x5000),
+    ("otadata", 1, 0, 0xE000, 0x2000),
+    ("factory", 0, 0, 0x10000, 0x180000),
+    ("spiffs", 1, 0x82, 0x190000, 0x260000),
+    ("coredump", 1, 3, 0x3F0000, 0x10000),
+]
 
 
-def fixture(folder):
+LARGE_TABLE = build_partition_table(LARGE_PARTITIONS)
+OLD_TABLE = build_partition_table(OLD_PARTITIONS)
+FIRST_PROMPT = "First install (new board, or full re-provision;"
+ERASE_PROMPT = "Type ERASE to erase the whole internal flash:"
+OLD_WARNING = "After the erase, the board will have the small 2.375 MiB store"
+REFUSAL = "First install refused: the partition table is not one this helper ships. Rebuild the bundle from a supported release."
+WARNING = "WARNING: Bundle partition layout is unrecognised. This run will update only the app and keep the board's current partition layout."
+INVALID = "Invalid firmware manifest, partition table, unsafe offsets, kind, size or checksum."
+
+
+def unrecognised_tables():
+    nvs, otadata, _, spiffs, coredump = LARGE_PARTITIONS
+    return {
+        "no factory": build_partition_table([nvs, otadata, spiffs, coredump]),
+        "overlap": build_partition_table([nvs, otadata, ("factory", 0, 0, 0x10000, 0x190000), spiffs, coredump]),
+        "read-only spiffs": build_partition_table([*LARGE_PARTITIONS[:3], (*spiffs, 2), coredump]),
+        "encrypted spiffs": build_partition_table([*LARGE_PARTITIONS[:3], (*spiffs, 1), coredump]),
+        "NVS subtype": build_partition_table([*LARGE_PARTITIONS[:3], ("spiffs", 1, 2, *spiffs[3:]), coredump]),
+        "past 8 MiB": build_partition_table([*LARGE_PARTITIONS[:3], ("spiffs", 1, 0x82, 0x190000, 0x6D0000),
+                                             ("coredump", 1, 3, 0x860000, 0x10000)]),
+        "order": build_partition_table([otadata, nvs, *LARGE_PARTITIONS[2:]]),
+        "extra entry": build_partition_table([*OLD_PARTITIONS, ("extra", 1, 0x40, 0x400000, 0x1000)]),
+    }
+
+
+def malformed_tables():
+    def flip(index):
+        data = bytearray(LARGE_TABLE)
+        data[index] ^= 1
+        return bytes(data)
+
+    return {
+        "no MD5": build_partition_table(LARGE_PARTITIONS, include_md5=False),
+        "192 bytes through MD5": LARGE_TABLE[:192],
+        "entries past 0xc00": build_partition_table([
+            (f"p{i}", 1, 0x40, 0x9000 + i * 0x1000, 0x1000) for i in range(97)
+        ], pad_to=0x1000),
+        "no room for end record": build_partition_table([
+            (f"p{i}", 1, 0x40, 0x9000 + i * 0x1000, 0x1000) for i in range(95)
+        ]),
+        "wrong file size": LARGE_TABLE + b"\xff",
+        "MD5 mismatch": flip(176),
+        "bad MD5 header": flip(162),
+        "bad end record": flip(192),
+        "bad padding": flip(0xBFF),
+        "bad entry magic": flip(0),
+        "empty": b"",
+        "zero size entry": build_partition_table([("spiffs", 1, 0x82, 0x190000, 0)]),
+    }
+
+
+class PartitionFixtureTests(unittest.TestCase):
+    def test_fixtures_match_release_generator(self):
+        self.assertEqual(hashlib.sha256(LARGE_TABLE).hexdigest(),
+                         "8effc4be2f5b7b8981d4b62137800e4d321da038900b87075081d312be150c60")
+        self.assertEqual(hashlib.sha256(OLD_TABLE).hexdigest(),
+                         "a9e85a7e4463bc8ab28ff471688dbeb8a39da89c934b0b0a4a81b1db5a9cd5a6")
+
+
+def fixture(folder, *, partitions=None, version="v0.08+0123456789"):
+    if partitions is None:
+        partitions = LARGE_TABLE
     manifest = {
         "schema": 1, "chip": "esp32s3", "kind": "enroll",
-        "version": "v0.08+0123456789", "commit": "0" * 40,
+        "version": version, "commit": "0" * 40,
         "fqbn": "esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,FlashSize=8M,PSRAM=enabled",
         "flash_mode": "dio", "flash_freq": "80m", "flash_size": "8MB",
         "device_id": "test-device", "app_offset": hex(APP_START), "parts": [],
     }
     for name, offset in (("bootloader", "0x0"), ("partitions", hex(PARTITION_TABLE_OFFSET)),
                          ("boot_app0", hex(REGIONS["otadata"][0])), ("app", hex(APP_START))):
-        content = (name + " synthetic test bytes").encode("ascii")
+        content = partitions if name == "partitions" else (name + " synthetic test bytes").encode("ascii")
         (folder / (name + ".bin")).write_bytes(content)
         manifest["parts"].append({"name": name, "file": name + ".bin",
                                   "offset": offset,
@@ -180,6 +256,8 @@ class BashFlashTests(unittest.TestCase):
                 self.assertEqual(result.stdout.count("read-flash" if major == 5 else "read_flash"), 2 if first else 0)
                 commands = [line for line in result.stdout.splitlines() if line.startswith("DRY RUN:") and "--chip" in line]
                 self.assertIn("Tracker flash (development checkout).", result.stdout)
+                self.assertIn("Firmware bundle to install: v0.08+0123456789", result.stdout)
+                self.assertIn("Bundle internal trip store (spiffs): larger store (6.375 MiB", result.stdout)
                 reset = "no-reset" if first else "default-reset"
                 if major == 4:
                     reset = reset.replace("-", "_")
@@ -195,6 +273,8 @@ class BashFlashTests(unittest.TestCase):
                     self.assertIn("an intentional full re-provision", result.stdout)
                     self.assertIn("Never for a routine update", result.stdout)
                     self.assertNotIn("wrong for a tracker already running this project", result.stdout)
+                    self.assertIn("First-install layout: this bundle gives the larger 6.375 MiB internal store", result.stdout)
+                    self.assertNotIn("small 2.375 MiB store", result.stdout)
                     self.assertIn("LittleFS partition is fully erased; provisioning trip storage.", result.stdout)
                     self.assertIn("Setup complete. Logging trips.", result.stdout)
                 self.assertEqual(list(self.folder.glob("tracker-firmware.*")), [])
@@ -246,11 +326,13 @@ cp "$FLASH_TEST_FIXTURE"/manifest.json "$FLASH_TEST_FIXTURE"/*.bin "$3/"
                          "root@host.invalid:/mnt/pool/appdata/mileage-tracker/firmware-out/current/")
         self.assertEqual(list(self.folder.glob("tracker-firmware.*")), [])
 
-    def interactive(self, options, replies, failure="", major=5):
+    def interactive(self, options, replies, failure="", major=5, *, acquire=False):
         # A private pseudo-terminal exercises the real /dev/tty prompts. The
         # only executable given to the script is a fake tool; no device opens.
+        import errno
         import fcntl
         import pty
+        import select
         import termios
 
         fake = self.folder / "esptool"
@@ -284,34 +366,61 @@ elif ("erase-flash" in args or "erase_flash" in args) and os.environ["FLASH_TEST
     sys.exit(1)
 ''', encoding="ascii")
         fake.chmod(0o700)
+        # If acquisition moves ahead of validation, curl records that attempt
+        # and fails locally. These tests never contact the release host.
+        curl = self.folder / "curl"
+        curl.write_text('#!/bin/sh\nprintf "esptool download attempted\\n" >&2\nexit 90\n', encoding="ascii")
+        curl.chmod(0o700)
+        tool_options = [] if acquire else ["--esptool", str(fake)]
+
         master, slave = pty.openpty()
+        settings = termios.tcgetattr(slave)
+        settings[3] &= ~termios.ECHO
+        termios.tcsetattr(slave, termios.TCSANOW, settings)
 
         def controlling_terminal():
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
         try:
-            process = subprocess.Popen(
-                ["bash", str(ROOT / "install/flash.sh"), "--path", str(self.folder),
-                 "--port", "/dev/test", "--esptool", str(fake),
-                 "--backup-dir", str(self.folder / "backups"), *options],
-                stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, preexec_fn=controlling_terminal,
-                env={**os.environ, "TMPDIR": str(self.folder), "FLASH_TEST_LOG": str(log),
-                     "FLASH_TEST_FAILURE": failure, "FLASH_TEST_MAJOR": str(major)})
             try:
-                os.write(master, replies.encode("ascii"))
-                stdout, stderr = process.communicate(timeout=25)
-            except BaseException:
-                process.kill()
-                process.communicate()
-                raise
+                process = subprocess.Popen(
+                    ["bash", str(ROOT / "install/flash.sh"), "--path", str(self.folder),
+                     "--port", "/dev/test", "--backup-dir", str(self.folder / "backups"),
+                     *tool_options, *options],
+                    stdin=slave, stdout=slave, stderr=slave, preexec_fn=controlling_terminal,
+                    env={**os.environ, "TMPDIR": str(self.folder), "FLASH_TEST_LOG": str(log),
+                         "FLASH_TEST_FAILURE": failure, "FLASH_TEST_MAJOR": str(major),
+                         "XDG_CACHE_HOME": str(self.folder),
+                         "PATH": str(self.folder) + os.pathsep + os.environ["PATH"]})
+            finally:
+                os.close(slave)
+            try:
+                if replies:
+                    os.write(master, replies.encode("ascii"))
+                # All three output paths share one PTY, preserving prompt order.
+                deadline = time.monotonic() + 25
+                output = bytearray()
+                while select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
+                    try:
+                        chunk = os.read(master, 4096)
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+                        break
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                process.wait(timeout=max(0, deadline - time.monotonic()))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
         finally:
-            os.close(slave)
             os.close(master)
         self.assertEqual(list(self.folder.glob("tracker-firmware.*")), [])
         commands = [json.loads(line) for line in log.read_text(encoding="ascii").splitlines()]
-        return process.returncode, stdout + stderr, commands
+        return process.returncode, output.decode("utf-8", errors="replace"), commands
 
     def test_first_install_erase_gate_and_order(self):
         for major in (4, 5):
@@ -346,6 +455,90 @@ elif ("erase-flash" in args or "erase_flash" in args) and os.environ["FLASH_TEST
         code, output, commands = self.interactive(["--first-install"], "\nERASE\n", "erase")
         self.assertNotEqual(code, 0, output)
         self.assertFalse(any("write-flash" in c for c in commands))
+
+    def test_failed_part_list_read_blocks_backup_erase_and_write(self):
+        # A failed jq part-list read must stop the helper. It must never look
+        # like an empty list that skips the checksum and offset checks (call 1,
+        # validation) or reach the backup and erase before the write list is
+        # known (call 2, the write command).
+        real_jq = shutil.which("jq")
+        counter = self.folder / "jq-calls.txt"
+        wrapper = self.folder / "jq"
+        for failing_call in (1, 2):
+            for options in (["--first-install"], ["--first-install", "--dry-run"], []):
+                with self.subTest(failing_call=failing_call, options=options):
+                    counter.write_text("0", encoding="ascii")
+                    wrapper.write_text(
+                        "#!/bin/sh\n"
+                        'case "$*" in *sort_by*)\n'
+                        f'    n=$(($(cat "{counter}") + 1)); echo "$n" > "{counter}"\n'
+                        f'    [ "$n" -ne {failing_call} ] || exit 5 ;;\n'
+                        "esac\n"
+                        f'exec "{real_jq}" "$@"\n', encoding="ascii")
+                    wrapper.chmod(0o700)
+                    try:
+                        code, output, commands = self.interactive(options, "\nERASE\n")
+                    finally:
+                        wrapper.unlink()
+                    self.assertNotEqual(code, 0, output)
+                    self.assertEqual(counter.read_text(encoding="ascii").strip(), str(failing_call))
+                    for word in ("read-flash", "erase-flash", "write-flash", "chip-id"):
+                        self.assertNotIn(word, output)
+                        self.assertFalse(any(word in arg for command in commands for arg in command), commands)
+
+    def wrap_tool(self, name, condition):
+        # A PATH wrapper that runs the real tool, passes its output through,
+        # then exits 5 when the shell condition holds. Correct output with a
+        # failed status must still stop the helper.
+        real = shutil.which(name)
+        wrapper = self.folder / name
+        wrapper.write_text(
+            "#!/bin/bash\n"
+            f'out=$("{real}" "$@"; printf x) || exit 9\n'
+            'out=${out%x}\n'
+            'printf "%s" "$out"\n'
+            f"if {condition}; then exit 5; fi\n", encoding="ascii")
+        wrapper.chmod(0o700)
+        self.addCleanup(wrapper.unlink, missing_ok=True)
+        return wrapper
+
+    def test_failed_producers_stop_before_erase(self):
+        # Each case gives correct output but a failed exit status.
+        cases = (
+            ("od", "true", False),
+            # Only the app part: the table digest check already failed closed.
+            ("sha256sum", '[[ "$*" == *app.bin ]]', False),
+            ("wc", "true", False),
+            # Only the backup-size reads see 8 MiB, after both backup reads.
+            ("wc", '[ "${out// /}" = $\'8388608\\n\' ]', True),
+        )
+        for name, condition, after_backup in cases:
+            with self.subTest(tool=name, after_backup=after_backup):
+                wrapper = self.wrap_tool(name, condition)
+                try:
+                    code, output, commands = self.interactive(["--first-install"], "\nERASE\n")
+                finally:
+                    wrapper.unlink()
+                self.assertNotEqual(code, 0, output)
+                reads = sum(any("read-flash" in arg for arg in command) for command in commands)
+                self.assertEqual(reads, 2 if after_backup else 0, commands)
+                for word in ("erase-flash", "write-flash"):
+                    self.assertFalse(any(word in arg for command in commands for arg in command), commands)
+
+    def test_failed_kind_read_stops_before_device_operations(self):
+        # The kind decides the enrollment cleanup instruction after the write;
+        # it is read once, before any device operation.
+        self.manifest["kind"] = "enroll"
+        self.save(self.manifest)
+        wrapper = self.wrap_tool("jq", 'printf "%s\\n" "$@" | grep -qx ".kind"')
+        code, output, commands = self.interactive(["--first-install"], "\nERASE\n")
+        wrapper.unlink()
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("Cannot read the firmware kind.", output)
+        self.assertEqual([command for command in commands if command != ["version"]], [])
+        code, output, commands = self.interactive(["--first-install"], "\nERASE\n")
+        self.assertEqual(code, 0, output)
+        self.assertIn("run this script again with --cleanup", output)
 
     def test_update_cleanup_never_erase_and_skip_requires_first(self):
         self.manifest["kind"] = "normal"
@@ -400,6 +593,91 @@ elif ("erase-flash" in args or "erase_flash" in args) and os.environ["FLASH_TEST
                 code, output, commands = self.interactive(options, replies, "stderr", major)
                 self.assertEqual(code, 0, output)
                 self.assertEqual(len(commands), 3)
+
+    def test_partition_table_parsing(self):
+        part = self.folder / "check.bin"
+        for layout, tables in (
+            ("large", {"current": LARGE_TABLE}),
+            ("old", {"legacy": OLD_TABLE}),
+            ("unrecognised", unrecognised_tables()),
+            (None, malformed_tables()),
+        ):
+            for name, data in tables.items():
+                with self.subTest(case=name):
+                    part.write_bytes(data)
+                    parsed = self.run_bash('flash_partition_layout "$2"', str(part), success=layout is not None)
+                    if layout is not None:
+                        self.assertEqual(parsed, layout)
+        part.unlink()
+        part.symlink_to(self.folder / "partitions.bin")
+        self.run_bash('flash_partition_layout "$2"', str(part), success=False)
+        part.unlink()
+        if os.geteuid() != 0:
+            part.write_bytes(LARGE_TABLE)
+            part.chmod(0o000)
+            try:
+                self.run_bash('flash_partition_layout "$2"', str(part), success=False)
+            finally:
+                part.chmod(0o600)
+        self.manifest = fixture(self.folder, version="")
+        self.run_bash('flash_validate "$1" false', success=False)
+
+    def test_old_table_warns_before_erase_prompt(self):
+        self.manifest = fixture(self.folder, partitions=OLD_TABLE, version="v1.10+abcdef1234")
+        code, output, commands = self.interactive([], "yes\n\nERASE\n")
+        self.assertEqual(code, 0, output)
+        milestones = ["Firmware bundle to install: v1.10+abcdef1234",
+                      "old smaller store (2.375 MiB", FIRST_PROMPT, OLD_WARNING, ERASE_PROMPT]
+        positions = [output.index(marker) for marker in milestones]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("moves the board to this larger store", output)
+        self.assertIn("erase-flash", commands[-2])
+        self.assertIn("write-flash", commands[-1])
+
+        code, output, commands = self.interactive(["--first-install"], "\nno\n")
+        self.assertNotEqual(code, 0)
+        self.assertLess(output.index(OLD_WARNING), output.index(ERASE_PROMPT))
+        self.assertFalse(any("erase-flash" in c or "write-flash" in c for c in commands))
+
+    def assert_no_flashing_prompts(self, output):
+        for prompt in (FIRST_PROMPT, ERASE_PROMPT, "Backup folder", "Download mode: hold BOOT"):
+            self.assertNotIn(prompt, output)
+
+    def test_malformed_tables_fail_before_tool_acquisition_or_prompts(self):
+        for name, data in malformed_tables().items():
+            for options in (["--first-install"], [], ["--cleanup"]):
+                with self.subTest(case=name, options=options):
+                    manifest = fixture(self.folder, partitions=data)
+                    manifest["kind"] = "normal"
+                    self.save(manifest)
+                    code, output, commands = self.interactive(options, "yes\n\nERASE\n", acquire=True)
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(INVALID, output)
+                    self.assertNotIn("esptool download attempted", output)
+                    self.assert_no_flashing_prompts(output)
+                    self.assertEqual(commands, [])
+
+    def test_unrecognised_tables_refuse_first_install_and_allow_app_only(self):
+        for name, data in unrecognised_tables().items():
+            with self.subTest(case=name):
+                manifest = fixture(self.folder, partitions=data)
+                manifest["kind"] = "normal"
+                self.save(manifest)
+                code, output, commands = self.interactive(["--first-install"], "\nERASE\n", acquire=True)
+                self.assertNotEqual(code, 0)
+                self.assertIn(REFUSAL, output)
+                self.assertNotIn("esptool download attempted", output)
+                self.assert_no_flashing_prompts(output)
+                self.assertEqual(commands, [])
+                for options in ([], ["--cleanup"]):
+                    code, output, commands = self.interactive(options, "")
+                    self.assertEqual(code, 0, output)
+                    self.assertIn(WARNING, output)
+                    self.assert_no_flashing_prompts(output)
+                    self.assertEqual(len(commands), 3)
+                    self.assertIn("write-flash", commands[-1])
+                    self.assertEqual([arg.rsplit("/", 1)[-1] for arg in commands[-1] if arg.endswith(".bin")],
+                                     ["app.bin"])
 
 
 if __name__ == "__main__":

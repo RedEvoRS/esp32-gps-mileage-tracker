@@ -1,8 +1,10 @@
 """Keep standalone flash safety fences in sync with the sketch partition table."""
 
 import csv
+import hashlib
 from pathlib import Path
 import re
+import struct
 import unittest
 
 
@@ -17,20 +19,40 @@ PARTITION_TABLE_OFFSET = 0x8000
 PARTITION_TABLE_SIZE = 0x1000
 
 
-def partition_regions():
+def csv_partitions():
+    # These names are ESP-IDF CSV aliases. New aliases or flags must be mapped
+    # explicitly so a layout change cannot silently pass this check.
+    types = {"app": 0, "data": 1}
+    subtypes = {0: {"factory": 0}, 1: {"ota": 0, "nvs": 2, "coredump": 3, "spiffs": 0x82}}
+
+    def number(value):
+        suffix = value[-1:].upper()
+        return int(value[:-1], 0) * {"K": 1024, "M": 1024**2}[suffix] if suffix in ("K", "M") else int(value, 0)
+
     with (ROOT / "firmware/04_trip_logger/partitions.csv").open(encoding="utf-8") as source:
         rows = csv.reader(line for line in source if line.strip() and not line.lstrip().startswith("#"))
-        regions = {}
         for row in rows:
-            name, _, _, offset, size = (cell.strip() for cell in row[:5])
-            # Explicit offsets only: a new layout using automatic offsets needs
-            # a deliberate update to this parser rather than silently skipping it.
-            def number(value):
-                suffix = value[-1:].upper()
-                return int(value[:-1], 0) * {"K": 1024, "M": 1024**2}[suffix] if suffix in ("K", "M") else int(value, 0)
-            start = number(offset)
-            regions[name] = (start, start + number(size))
-    return regions
+            name, kind, subtype, offset, size, *flags = (cell.strip() for cell in row)
+            ptype = types[kind]
+            if any(flags):
+                raise AssertionError("Update the supported table for changed partition flags.")
+            yield name, ptype, subtypes[ptype][subtype], number(offset), number(size)
+
+
+def partition_regions():
+    return {name: (offset, offset + size) for name, _, _, offset, size in csv_partitions()}
+
+
+def build_partition_table(entries, *, include_md5=True, pad_to=0xC00):
+    raw = bytearray()
+    for name, ptype, subtype, offset, size, *flags in entries:
+        label = name.encode("ascii")
+        flags_word = flags[0] if flags else 0
+        raw += struct.pack("<2sBBII16sI", b"\xaa\x50", ptype, subtype, offset, size, label, flags_word)
+    if include_md5:
+        digest = hashlib.md5(raw).digest()
+        raw += b"\xeb\xeb" + (b"\xff" * 14) + digest
+    return bytes(raw).ljust(pad_to, b"\xff")
 
 
 def expected_limits():
@@ -88,6 +110,16 @@ class FlashPartitionLimitsTests(unittest.TestCase):
             with self.subTest(script=filename):
                 source = (ROOT / "install" / filename).read_text(encoding="utf-8")
                 self.assertEqual(script_limits(source, filename.endswith("ps1")), expected_limits())
+
+    def test_both_scripts_recognise_the_complete_current_csv(self):
+        digest = hashlib.sha256(build_partition_table(csv_partitions())).hexdigest()
+        for filename, pattern in (
+            ("flash.sh", r"""([0-9a-f]{64})\) printf 'large\\n' ;;"""),
+            ("flash.ps1", r"'([0-9a-f]{64})' \{ return 'large' \}"),
+        ):
+            with self.subTest(script=filename):
+                source = (ROOT / "install" / filename).read_text(encoding="utf-8")
+                self.assertEqual(re.findall(pattern, source), [digest])
 
     def test_every_changed_limit_is_detected(self):
         for filename in ("flash.sh", "flash.ps1"):

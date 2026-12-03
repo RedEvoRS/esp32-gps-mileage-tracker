@@ -39,6 +39,55 @@ function Invoke-TrackerFlash {
             if ($First -or $name -eq 'app') { $Manifest.parts | Where-Object { $_.name -ceq $name } }
         }
     }
+    function Get-FlashPartitionLayout {
+        param([string]$PartitionFile)
+        $item = Get-Item -LiteralPath $PartitionFile
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Partition table must be a regular file.' }
+        if ($item.Length -ne 0xC00) { throw 'Partition table must be exactly 3072 bytes.' }
+        [byte[]]$bytes = [IO.File]::ReadAllBytes($PartitionFile)
+        if ($bytes.Length -ne 0xC00) { throw 'Partition table read size mismatch.' }
+        # Read contiguous, nonempty records, leaving room for MD5 and the end marker.
+        for ($i = 0; $i -lt 0xC00 - 32; $i += 32) {
+            if ($bytes[$i] -ne 0xAA -or $bytes[$i + 1] -ne 0x50) { break }
+            if ([BitConverter]::ToUInt32($bytes, $i + 8) -eq 0) { throw 'Partition entry has zero size.' }
+        }
+        if ($i -eq 0 -or $i -ge 0xC00 - 32 -or $bytes[$i] -ne 0xEB -or $bytes[$i + 1] -ne 0xEB) {
+            throw 'Partition table requires entries, an MD5 record and an end marker.'
+        }
+        for ($j = $i + 2; $j -lt $i + 16; $j++) {
+            if ($bytes[$j] -ne 0xFF) { throw 'Malformed partition table MD5 header.' }
+        }
+        $md5 = [Security.Cryptography.MD5]::Create()
+        try { [byte[]]$actual = $md5.ComputeHash($bytes, 0, $i) } finally { $md5.Dispose() }
+        for ($j = 0; $j -lt 16; $j++) {
+            if ($actual[$j] -ne $bytes[$i + 16 + $j]) { throw 'Partition table MD5 mismatch.' }
+        }
+        for ($j = $i + 32; $j -lt $bytes.Length; $j++) {
+            if ($bytes[$j] -ne 0xFF) { throw 'Expected an all-0xFF end marker and padding after partition table MD5.' }
+        }
+        # Arduino ESP32 3.3.11 generator output, including MD5 and padding.
+        # Full-file identity gates table writes. Other tables are app-only.
+        switch ((Get-FileHash -LiteralPath $PartitionFile -Algorithm SHA256).Hash) {
+            '8effc4be2f5b7b8981d4b62137800e4d321da038900b87075081d312be150c60' { return 'large' }
+            'a9e85a7e4463bc8ab28ff471688dbeb8a39da89c934b0b0a4a81b1db5a9cd5a6' { return 'old' }
+            default { return 'unrecognised' }
+        }
+    }
+    function Format-FlashStoreSummary {
+        param([string]$Layout)
+        switch -CaseSensitive ($Layout) {
+            'large' { return "Bundle internal trip store (spiffs): larger store (6.375 MiB, about 15 h; offset 0x190000, size 0x660000). A first install moves the board to this larger store; an app-only update keeps the board's current layout." }
+            'old' { return "Bundle internal trip store (spiffs): old smaller store (2.375 MiB, about 5-6 h; offset 0x190000, size 0x260000). A first install writes this smaller store; an app-only update keeps the board's current layout." }
+            'unrecognised' { return "WARNING: Bundle partition layout is unrecognised. This run will update only the app and keep the board's current partition layout." }
+        }
+    }
+    function Format-FlashEraseStoreNote {
+        param([string]$Layout)
+        switch -CaseSensitive ($Layout) {
+            'large' { return 'First-install layout: this bundle gives the larger 6.375 MiB internal store (offset 0x190000, size 0x660000).' }
+            'old' { return 'WARNING: This bundle has the old 2.375 MiB internal store (offset 0x190000, size 0x260000). After the erase, the board will have the small 2.375 MiB store, not the larger 6.375 MiB store.' }
+        }
+    }
     function Test-FlashManifest {
         param([string]$Folder, [bool]$IsCleanup)
         $manifestPath = Join-Path $Folder 'manifest.json'
@@ -46,7 +95,7 @@ function Invoke-TrackerFlash {
         $m = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
         if (($m.schema -isnot [int] -and $m.schema -isnot [long]) -or $m.schema -ne 1 -or $m.chip -cne 'esp32s3' -or
             $m.kind -cnotin @('enroll', 'normal') -or ($IsCleanup -and $m.kind -cne 'normal') -or
-            $m.version -isnot [string] -or $m.commit -cnotmatch '^[0-9a-fA-F]{40}$' -or
+            $m.version -isnot [string] -or [string]::IsNullOrWhiteSpace($m.version) -or $m.commit -cnotmatch '^[0-9a-fA-F]{40}$' -or
             $m.fqbn -cnotlike 'esp32:esp32:esp32s3:*' -or
             $m.flash_mode -cnotin @('dio', 'qio', 'dout', 'qout') -or
             $m.flash_freq -cnotin @('80m', '40m', '20m') -or $m.flash_size -cne '8MB' -or
@@ -77,7 +126,8 @@ function Invoke-TrackerFlash {
             if (-not $safe) { throw 'Part crosses a reserved region (NVS or trip storage), does not start at its required offset, or app_offset differs.' }
             $previous = $end
         }
-        return $m
+        $layout = Get-FlashPartitionLayout (Join-Path $Folder 'partitions.bin')
+        return [pscustomobject]@{ Manifest = $m; Layout = $layout }
     }
     function Select-FlashPort {
         param([string]$Requested, [string[]]$Candidates, [string]$Choice)
@@ -198,7 +248,10 @@ The standalone esptool version is pinned independently of the tracker release.
             [IO.Directory]::CreateDirectory($payload) | Out-Null
             foreach ($file in @('manifest.json', 'bootloader.bin', 'partitions.bin', 'boot_app0.bin', 'app.bin')) {
                 $source = Join-Path $Path $file
-                if ((Get-Item -LiteralPath $source).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Firmware symlinks are not allowed.' }
+                $item = Get-Item -LiteralPath $source
+                if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw 'Firmware must be a regular file; symlinks are not allowed.'
+                }
                 # Write fresh files so an input file's permissive ACL is not copied.
                 [IO.File]::WriteAllBytes((Join-Path $payload $file), [IO.File]::ReadAllBytes($source))
             }
@@ -216,8 +269,14 @@ The standalone esptool version is pinned independently of the tracker release.
             } finally { $ErrorActionPreference = $savedPreference }
             if ($copyExitCode -ne 0) { throw 'Firmware copy failed. If launched from Git Bash, its msys scp may not use the Windows SSH agent (Connection closed); retry from a normal PowerShell window with Windows OpenSSH installed.' }
         }
-        try { $manifest = Test-FlashManifest $payload ([bool]$Cleanup) }
-        catch { throw 'Invalid firmware manifest, unsafe offsets, kind, size or checksum.' }
+        try {
+            $bundle = Test-FlashManifest $payload ([bool]$Cleanup)
+        }
+        catch { throw 'Invalid firmware manifest, partition table, unsafe offsets, kind, size or checksum.' }
+        if ($FirstInstall -and $bundle.Layout -ceq 'unrecognised') {
+            throw "First install refused: the partition table is not one this helper ships. Rebuild the bundle from a supported release."
+        }
+        $manifest = $bundle.Manifest
         if (-not $Esptool) {
             if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -and $env:PROCESSOR_ARCHITEW6432 -ne 'AMD64') {
                 throw 'The pinned Windows standalone release is x64. Supply -Esptool for another architecture.'
@@ -245,7 +304,9 @@ The standalone esptool version is pinned independently of the tracker release.
         }
         Write-Host "Tracker flash ($(Get-FlashLabel $releaseTag)). Keep the LoRa antenna attached; use a USB data cable."
         Write-Host 'Close serial monitors. Native USB needs no Windows driver; COM number can change in download mode.'
-        if (-not $FirstInstall -and -not $Cleanup -and -not $DryRun) {
+        Write-Host "Firmware bundle to install: $($manifest.version)"
+        Write-Host (Format-FlashStoreSummary $bundle.Layout)
+        if (-not $FirstInstall -and -not $Cleanup -and -not $DryRun -and $bundle.Layout -cne 'unrecognised') {
             $FirstInstall = (Read-Host 'First install (new board, or full re-provision; never for a routine update)? Backup, full erase, write four parts? [y/N]') -match '^(y|yes)$'
         }
         if ($FirstInstall) { Read-DownloadMode }
@@ -310,6 +371,7 @@ The standalone esptool version is pinned independently of the tracker release.
             Write-Host 'WARNING: This wipes everything on the board internal flash, including settings (trip counter, diagnostics enrollment record) and any trips on internal flash.'
             Write-Host 'Use this for a new board, or an intentional full re-provision after uploading or backing up any internal trips. Never for a routine update; use the default update instead.'
             Write-Host 'Trips on the SD card are not touched. On an existing tracker, keep the enrolled SD card in for the first boot, then check Device health.'
+            Write-Host (Format-FlashEraseStoreNote $bundle.Layout)
             if ($DryRun) { Write-Host 'DRY RUN: A real first install requires typing ERASE. Backup verification is skipped only with explicit SkipBackup.' }
             elseif ((Read-Host 'Type ERASE to erase the whole internal flash') -cne 'ERASE') { throw 'Erase confirmation refused; nothing erased or written.' }
             Invoke-FlashCommand ($common + @($eraseCommand))
