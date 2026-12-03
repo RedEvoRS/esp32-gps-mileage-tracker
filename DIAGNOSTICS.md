@@ -1266,8 +1266,13 @@ The card skip was bench-checked on 2026-11-10 (UTC) with the startup-hang
 bench build: two resets 120 seconds apart, then a boot that used LittleFS.
 The server received E1003 and E4001 from that boot. The boot after the first
 reset hung again before its events were saved, so one E1003 arrived for the
-pair. No-storage mode, a real power-on clearing the latch and
-full-card/large-repair startup timing remain unverified.
+pair. On 2026-11-22 (UTC) a bench build that hangs a non-card stage latched
+no-storage mode after two resets: no mounts, power management and the charge
+guard still running, and a USB reset kept the latch. A real power-on (USB
+out, long press on battery, USB in) cleared both the no-storage latch and the
+card skip. Startup with a card full of trips was not timed. It stays bounded
+because trip repair feeds the watchdog after each directory entry, file and
+block, and the card's FAT check stops after 20 seconds.
 The watchdog and its intentional-hang bench hook were bench-checked on
 2026-11-10 (UTC): the reset arrived after 60 seconds and the server received
 E1003 from the following boot. See
