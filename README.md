@@ -41,7 +41,7 @@ contact services outside it:
 
 ## Where it's at
 
-**Current versions:** firmware **v1.11** · server **v1.26**
+**Current versions:** firmware **v1.12** · server **v1.26**
 
 The tracker and server have been in daily use since **v1.00**. The firmware side is mostly completed and most of the work now is going into the server side of things. Later fixes
 are listed on the
@@ -372,8 +372,9 @@ less flash.sh
 bash flash.sh --server '<user>@<host>'
 ```
 
-Both scripts copy your private firmware from the server over SSH and check
-its hashes. `--server '<alias>'` works on macOS/Linux too. Each script
+Both scripts copy your private firmware from the server over SSH, check
+its hashes and partition table, and show the firmware version and internal
+store size (`--server '<alias>'` works on macOS/Linux too). Each script
 then asks this first-install question:
 
 > First install (new board, or full re-provision; never for a routine
