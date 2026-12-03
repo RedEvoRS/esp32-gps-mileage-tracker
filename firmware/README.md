@@ -164,10 +164,10 @@ with BOOT released only if the board stays in download mode.
 
 - **First install (new board):** use `-FirstInstall` / `--first-install`, or
   answer yes at the first-install prompt. The script reads all 8 MB of
-  internal flash twice, saves the factory image as `supreme-flash-<timestamp>.bin`,
-  and checks that both copies are the expected size and match. If verification
-  fails, the script stops before erasing or writing flash. Windows retries failed reads in smaller pieces for the
-  native-USB read quirk. The default backup location is
+  internal flash twice, saves it as `supreme-flash-<timestamp>.bin`, and
+  checks that both copies are the expected size and match. If verification
+  fails, the script stops before erasing or writing flash. Windows retries
+  failed reads in smaller pieces for the native-USB read quirk. The default backup location is
   `mileage-tracker-backups` under your PC home directory; the script asks
   for the location and prints the saved path. Keep it outside the repo: it
   can contain factory device keys, WiFi credentials or your upload token.
@@ -646,8 +646,9 @@ mode to preserve internal trips, settings and the installed table. An
 Arduino IDE (or `arduino-cli`) upload writes the sketch's bootloader and
 partition table without taking any backup or erasing flash, even with
 **Erase All Flash Before Sketch Upload → Disabled**. For a board first
-installed with v1.00–v1.10, read [Using the larger internal store](#using-the-larger-internal-store)
-before uploading from the IDE. Reflashing does not erase trips on the card.
+installed with v1.00–v1.10, read
+[Using the larger internal store](#using-the-larger-internal-store) before
+uploading from the IDE. Reflashing does not erase trips on the card.
 
 #### Firmware versions and releases
 
@@ -947,7 +948,8 @@ The standalone `install/flash.ps1 -FirstInstall` / `install/flash.sh --first-ins
 performs the same one-time erase after a verified full-flash backup and an
 exact `ERASE` confirmation, then writes the four firmware parts. Never use
 first install for a routine update. To enlarge the internal trip store on a
-board first installed with v1.00–v1.10, see [Using the larger internal store](#using-the-larger-internal-store).
+board first installed with v1.00–v1.10, see
+[Using the larger internal store](#using-the-larger-internal-store).
 
 **Erase-all also wipes the board's settings memory (NVS):** the trip
 counter (`tripno`), diagnostic journal boot counter and consumed enrollment
@@ -999,8 +1001,9 @@ Boards first installed with firmware v1.00–v1.10 keep their 2.375 MiB internal
 trip store (about 5–6 hours of driving without an SD card) through app-only
 updates. Boards first installed with v1.11 or later already have the 6.375 MiB
 store and can skip this section. To enlarge the smaller store, use a v1.11 or
-later build and follow the [first Stage 4 flash procedure](#first-flash-on-a-new-board) (`-FirstInstall`
-/ `--first-install` in the flash helper).
+later build and follow the
+[first Stage 4 flash procedure](#first-flash-on-a-new-board)
+(`-FirstInstall` / `--first-install` in the flash helper).
 
 Before reinstalling, **upload or back up any trips still on internal
 flash**. The full erase deletes those trips, resets the trip counter and

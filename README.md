@@ -382,9 +382,9 @@ asks whether this is a first install.
    (or tap **RESET**), wait 2–3 seconds, then release BOOT.
 2. Select the port (`COMx` on Windows; it can change in download mode).
 3. The script backs up the full 8 MB internal flash, reading it twice to
-   check the copies match. Keep this factory image private and outside the
-   repo because it may contain factory device keys, WiFi credentials or
-   your upload token.
+   check the copies match. Keep this backup private and outside the repo
+   because it may contain factory device keys, WiFi credentials or your
+   upload token.
 4. Type **`ERASE`** to confirm. This wipes all internal flash, including
    settings, the trip counter and any trips stored there, then writes the
    firmware. The SD card is not touched.
@@ -493,8 +493,10 @@ Update the server first, so it understands the new firmware's diagnostics.
    Don't use `-FirstInstall` / `--first-install` for routine updates: it
    erases the board's settings and internal trips.
 
-Boards first installed with firmware v1.00–v1.10 keep their 2.375 MiB internal
-trip store through updates (see [Using the larger internal store](firmware/README.md#using-the-larger-internal-store) to enlarge it).
+Boards first installed with firmware v1.00–v1.10 keep their smaller
+2.375 MiB internal trip store (about 5–6 hours of driving) through updates.
+To enlarge it, see
+[Using the larger internal store](firmware/README.md#using-the-larger-internal-store).
 
 See the [update runbook](DEPLOY_DEBIAN.md#updating).
 
