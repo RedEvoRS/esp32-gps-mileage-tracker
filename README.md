@@ -89,9 +89,8 @@ through a self-hosted ntfy notification service.
 every code.
 
 If no card mounts at boot, the board stores trips in its internal flash
-instead and uploads them from there. The 6.375 MiB fallback on a newly
-provisioned Supreme holds about 15 hours of driving between uploads.
-Boards still using the original layout hold about 5–6 hours.
+instead and uploads them from there. The 6.375 MiB internal fallback holds
+about 15 hours of driving between uploads.
 If the board detects that the card has stopped responding while it
 runs, new trips use internal flash, if available, until restart; the current
 trip stays on the card for recovery.
@@ -375,27 +374,57 @@ bash flash.sh --server '<user>@<host>'
 
 Both scripts copy your private firmware from the server over SSH and check
 its hashes. `--server '<alias>'` works on macOS/Linux too. Each script
-asks whether this is a first install.
+then asks this first-install question:
 
-**First install (new board, or moving an existing tracker to the larger
-internal store):** answer **yes**, then:
+> First install (new board, or full re-provision; never for a routine
+> update)? Backup, full erase, write four parts? [y/N]
+
+**First install (new board):** answer **yes** (type `y`), then:
 
 1. When asked, put the board in download mode: hold **BOOT**, plug in USB
    (or tap **RESET**), wait 2–3 seconds, then release BOOT.
 2. Select the port (`COMx` on Windows; it can change in download mode).
 3. The script backs up the full 8 MB internal flash, reading it twice to
-   check the copies match (saving the factory image on a new board, or the
-   existing flash before changing layouts). Keep the backup private and
-   outside the repo: it may contain factory device keys, WiFi credentials or
-   your upload token.
+   check the copies match. Keep this backup private and outside the repo
+   because it may contain factory device keys, WiFi credentials or your
+   upload token.
 4. Type **`ERASE`** to confirm. This wipes all internal flash, including
    settings, the trip counter and any trips stored there, then writes the
    firmware. The SD card is not touched.
 
-**Updates:** answer **no** and select the running board's port. Only the app
-is rewritten; settings and trips are kept. The script tries to switch the
-board into download mode over USB; if that fails, it shows the BOOT/RESET
-steps and asks for the new port if it changed.
+**Updates:**
+
+1. Before you answer the first-install question, plug the board into the PC
+   with a USB data cable and let it run normally. Don't hold any buttons. A
+   dark screen is normal, because the board turns its screen off between
+   status cards. Close any serial monitor, such as the Arduino IDE's, that
+   has the port open. The script looks for ports as soon as you answer and
+   stops if it finds none.
+2. At the question **"First install (new board, or full re-provision; never
+   for a routine update)? … [y/N]"**, answer **no** (type `n`, or just press
+   Enter).
+3. If several ports are listed, type the number beside the tracker's port.
+   Port names look like `COM5` on Windows (Espressif boards are usually
+   listed first), `/dev/cu.usbmodem…` on macOS, or `/dev/ttyACM0` on Linux.
+   If only one port is found, the script uses it without asking.
+4. The script tries to restart the board into download mode over USB. If
+   that works, it writes the update with no button presses.
+5. If it says **"Automatic download-mode attempt failed"**, check the cable
+   and port, then put the board in download mode yourself: hold **BOOT**,
+   tap **RESET**, wait 2–3 seconds, release BOOT, then press Enter. At
+   **"Port after entering download mode"**, press Enter to keep the port
+   shown. The port can change in download mode, and the script doesn't list
+   ports again. If it changed, find the new name in Device Manager on
+   Windows, or with `ls /dev/cu.usbmodem* /dev/ttyACM*` on macOS/Linux, and
+   type it in full (for example `COM7`).
+
+The `-Cleanup` (`--cleanup`) run in Step 3 skips the first-install question.
+Plug the board in before you start it, then follow steps 3–5.
+
+An update replaces only the firmware program, including any WiFi, upload
+token, device name or server address changes in the new build. It keeps the
+trip counter, diagnostics enrollment and other state saved on the board, and
+any trips stored in internal flash or on the SD card.
 
 When writing finishes, the script resets the board. If it stays in download
 mode, press RESET with BOOT released. See the
@@ -464,22 +493,15 @@ Update the server first, so it understands the new firmware's diagnostics.
 
 1. Rerun **Step 1 on the server**, accept the firmware build, and confirm
    your settings. Your configuration and trips are kept.
-2. Rerun **Step 2 on your PC** and answer **no** to first install. A normal
-   update writes only the app and keeps the existing partition layout.
+2. Rerun **Step 2 on your PC** and answer **no** to first install to update
+   only the app.
    Don't use `-FirstInstall` / `--first-install` for routine updates: it
    erases the board's settings and internal trips.
 
-To get the larger internal store on a board with the original layout,
-upload or back up any trips still on internal flash first. Then use the
-[first-install procedure](firmware/README.md#using-the-larger-internal-store)
-with the new build. This erases internal flash, including queued internal
-trips, the trip counter and the internal-flash diagnostics record. Keep the
-enrolled microSD card inserted for the first boot so diagnostics can restore
-automatically, then check **Device health** for a current snapshot. Without
-an intact enrolled card, or if Device health stays stuck, follow the
-[diagnostics recovery procedure](DIAGNOSTICS.md#snapshot-revision-enrollment-and-recovery)
-(re-enrollment needs the manual `secrets.h` route, because the server
-builder only builds enrollment ID 1 for fresh boards).
+Boards first installed with firmware v1.00–v1.10 keep their smaller
+2.375 MiB internal trip store (about 5–6 hours of driving) through updates.
+To enlarge it, see
+[Using the larger internal store](firmware/README.md#using-the-larger-internal-store).
 
 See the [update runbook](DEPLOY_DEBIAN.md#updating).
 

@@ -179,7 +179,7 @@ Default update and -Cleanup write only the app and never erase settings or trips
 They try automatic USB download mode first; if it fails, follow the BOOT/RESET prompt.
 -FirstInstall: verified double 8 MB backup, type ERASE, erase all flash, write four parts.
 First installs always use the manual BOOT/RESET download-mode prompt.
-Use for a new board, or moving an existing tracker to the larger internal store
+Use for a new board, or an intentional full re-provision
 (erases its settings, internal trips and trip counter; SD is untouched).
 Never for a routine update.
 -FirstInstall -SkipBackup: re-provision a board you already backed up; still type ERASE.
@@ -246,7 +246,7 @@ The standalone esptool version is pinned independently of the tracker release.
         Write-Host "Tracker flash ($(Get-FlashLabel $releaseTag)). Keep the LoRa antenna attached; use a USB data cable."
         Write-Host 'Close serial monitors. Native USB needs no Windows driver; COM number can change in download mode.'
         if (-not $FirstInstall -and -not $Cleanup -and -not $DryRun) {
-            $FirstInstall = (Read-Host 'First install (new board, or moving to the larger internal store; never for a routine update)? Backup, full erase, write four parts? [y/N]') -match '^(y|yes)$'
+            $FirstInstall = (Read-Host 'First install (new board, or full re-provision; never for a routine update)? Backup, full erase, write four parts? [y/N]') -match '^(y|yes)$'
         }
         if ($FirstInstall) { Read-DownloadMode }
         $candidates = @()
@@ -308,7 +308,7 @@ The standalone esptool version is pinned independently of the tracker release.
                 Write-Host "Keep the full-flash backup privately outside the repo: $backup (may contain factory device keys, WiFi credentials or upload token)."
             } else { Write-Host 'Skipping full-flash backup: re-provision only a board you already backed up.' }
             Write-Host 'WARNING: This wipes everything on the board internal flash, including settings (trip counter, diagnostics enrollment record) and any trips on internal flash.'
-            Write-Host 'Use this for a new board, or when moving an existing tracker to the larger internal store after uploading or backing up any internal trips. Never for a routine update; use the default update instead.'
+            Write-Host 'Use this for a new board, or an intentional full re-provision after uploading or backing up any internal trips. Never for a routine update; use the default update instead.'
             Write-Host 'Trips on the SD card are not touched. On an existing tracker, keep the enrolled SD card in for the first boot, then check Device health.'
             if ($DryRun) { Write-Host 'DRY RUN: A real first install requires typing ERASE. Backup verification is skipped only with explicit SkipBackup.' }
             elseif ((Read-Host 'Type ERASE to erase the whole internal flash') -cne 'ERASE') { throw 'Erase confirmation refused; nothing erased or written.' }

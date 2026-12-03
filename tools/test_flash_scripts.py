@@ -192,7 +192,7 @@ class BashFlashTests(unittest.TestCase):
                     self.assertIn(erase, commands[-2])
                     self.assertIn("read-flash" if major == 5 else "read_flash", commands[-3])
                     self.assertIn("supreme-flash-", commands[-3])
-                    self.assertIn("moving an existing tracker to the larger internal store", result.stdout)
+                    self.assertIn("an intentional full re-provision", result.stdout)
                     self.assertIn("Never for a routine update", result.stdout)
                     self.assertNotIn("wrong for a tracker already running this project", result.stdout)
                     self.assertIn("LittleFS partition is fully erased; provisioning trip storage.", result.stdout)
@@ -201,7 +201,7 @@ class BashFlashTests(unittest.TestCase):
         help_result = subprocess.run(["bash", str(ROOT / "install/flash.sh"), "--help"],
                                      capture_output=True, text=True)
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
-        self.assertIn("moving an existing tracker to the larger internal store", help_result.stdout)
+        self.assertIn("an intentional full re-provision", help_result.stdout)
         self.assertIn("Never for a routine update.", help_result.stdout)
         self.assertNotIn("Use only for a new/factory board.", help_result.stdout)
         release_script = self.folder / "release-flash.sh"
