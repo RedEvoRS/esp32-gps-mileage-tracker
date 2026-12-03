@@ -30,13 +30,16 @@ tracker_flash() (
         else return 1; fi
     }
     flash_partition_layout() {
-        local file=$1 i j expected_md5 actual_md5 digest
+        local file=$1 i j expected_md5 actual_md5 digest size dump
         local -a bytes=() line_bytes=()
         [ -f "$file" ] && [ ! -L "$file" ] && [ -r "$file" ] || return 1
-        [ "$(wc -c < "$file")" -eq $((0xC00)) ] || return 1
+        # Check each producer's status: this runs under ||, where set -e is off.
+        size=$(wc -c < "$file") || return 1
+        [ "$size" -eq $((0xC00)) ] || return 1
+        dump=$(od -An -tx1 -v "$file" | tr 'A-F' 'a-f') || return 1
         while read -r -a line_bytes; do
             if [ "${#line_bytes[@]}" -gt 0 ]; then bytes+=("${line_bytes[@]}"); fi
-        done < <(od -An -tx1 -v "$file" | tr 'A-F' 'a-f')
+        done <<< "$dump"
         [ "${#bytes[@]}" -eq $((0xC00)) ] || return 1
         # Read contiguous, nonempty records, leaving room for MD5 and the end marker.
         for ((i=0; i<0xC00-32; i+=32)); do
@@ -79,7 +82,7 @@ tracker_flash() (
         esac
     }
     flash_validate() {
-        local dir=$1 cleanup=$2 name offset file digest start size end previous=0 rows count=0
+        local dir=$1 cleanup=$2 name offset file digest actual start size end previous=0 rows count=0
         [ -f "$dir/manifest.json" ] && [ ! -L "$dir/manifest.json" ] || return 1
         jq -e '
           def hex: type == "string" and test("^0x[0-9a-fA-F]{1,8}$");
@@ -104,8 +107,10 @@ tracker_flash() (
         rows=$(flash_parts "$dir" true) || return 1
         while IFS=$'\t' read -r name offset file digest; do
             [ -f "$dir/$file" ] && [ ! -L "$dir/$file" ] || return 1
-            [ "$(flash_hash "$dir/$file")" = "$(printf '%s' "$digest" | tr 'A-F' 'a-f')" ] || return 1
-            start=$((offset)); size=$(wc -c < "$dir/$file"); end=$((start + size))
+            actual=$(flash_hash "$dir/$file") || return 1
+            [ "$actual" = "$(printf '%s' "$digest" | tr 'A-F' 'a-f')" ] || return 1
+            size=$(wc -c < "$dir/$file") || return 1
+            start=$((offset)); end=$((start + size))
             [ "$size" -gt 0 ] && [ $((start % 4096)) -eq 0 ] && [ "$start" -ge "$previous" ] || return 1
             case $name in
                 bootloader) [ "$start" -eq $((0x0)) ] && [ "$end" -le $((0x8000)) ] || return 1 ;;
@@ -148,7 +153,7 @@ tracker_flash() (
         if [ "$dry" != true ]; then flash_prompt 'Enter download mode, then press Enter: ' >/dev/null; fi
     }
     flash_tool() {
-        local platform archive expected cache unpack
+        local platform archive expected actual cache unpack
         case "$(uname -s)-$(uname -m)" in
             Linux-x86_64) platform=linux-amd64; expected=1590723cfa9675983f49d0bf2895b8507f8d2879082e51bb7ef02a8bca88d354 ;;
             Linux-aarch64|Linux-arm64) platform=linux-aarch64; expected=7723120429394b4d6d974d694e5cf378e00259381a7f8856c2c88492041b9f59 ;;
@@ -164,7 +169,8 @@ tracker_flash() (
         archive="esptool-v${ESPTOOL_VERSION}-${platform}.tar.gz"
         printf 'Downloading esptool %s from Espressif GitHub releases (third-party host).\n' "$ESPTOOL_VERSION"
         curl -fsSL --connect-timeout 20 --max-time 300 --retry 3 "https://github.com/espressif/esptool/releases/download/v${ESPTOOL_VERSION}/$archive" -o "$unpack/archive.tar.gz"
-        [ "$(flash_hash "$unpack/archive.tar.gz")" = "$expected" ] || flash_die 'esptool archive checksum mismatch.'
+        actual=$(flash_hash "$unpack/archive.tar.gz") || flash_die 'Cannot hash the esptool archive.'
+        [ "$actual" = "$expected" ] || flash_die 'esptool archive checksum mismatch.'
         tar -xzf "$unpack/archive.tar.gz" -C "$unpack"
         esptool=$(find "$unpack" -type f -name esptool -print -quit)
         [ -n "$esptool" ] || flash_die 'esptool executable missing from archive.'
@@ -246,7 +252,9 @@ HELP
     if [ "$first" = true ] && [ "$partition_layout" = unrecognised ]; then
         flash_die "First install refused: the partition table is not one this helper ships. Rebuild the bundle from a supported release."
     fi
-    bundle_version=$(jq -r .version "$temp/payload/manifest.json")
+    local bundle_kind
+    bundle_version=$(jq -r .version "$temp/payload/manifest.json") || flash_die 'Cannot read the firmware version.'
+    bundle_kind=$(jq -r .kind "$temp/payload/manifest.json") || flash_die 'Cannot read the firmware kind.'
     if [ -z "$esptool" ]; then flash_tool; fi
     version=$("$esptool" version 2>&1) || flash_die 'Cannot run esptool; use a standalone v4 or v5 executable.'
     if [[ $version =~ v?([45])\.[0-9]+ ]]; then major=${BASH_REMATCH[1]}; else flash_die 'esptool v4 or v5 required.'; fi
@@ -312,13 +320,16 @@ HELP
                 backup_dir="$HOME/mileage-tracker-backups"
                 if [ "$dry" != true ]; then value=$(flash_prompt "Backup folder [$backup_dir]: "); backup_dir=${value:-$backup_dir}; fi
             fi
-            local backup second
+            local backup second backup_size second_size
             backup="$backup_dir/supreme-flash-$(date -u +%Y%m%dT%H%M%SZ)-$$.bin"; second="$backup.verify.bin"
             if [ "$dry" != true ]; then mkdir -p "$backup_dir"; fi
             flash_command "${common[@]}" "$read_flash" 0 0x800000 "$backup"
             flash_command "${common[@]}" "$read_flash" 0 0x800000 "$second"
             if [ "$dry" != true ]; then
-                [ "$(wc -c < "$backup")" -eq 8388608 ] && [ "$(wc -c < "$second")" -eq 8388608 ] || flash_die 'Full-flash backup is not 8 MB; no flash write performed.'
+                if ! backup_size=$(wc -c < "$backup") || ! second_size=$(wc -c < "$second") ||
+                    [ "$backup_size" -ne 8388608 ] || [ "$second_size" -ne 8388608 ]; then
+                    flash_die 'Full-flash backup is not 8 MB; no flash write performed.'
+                fi
                 cmp -s "$backup" "$second" || flash_die 'Full-flash backup reads differ; no flash write performed. Keep both for investigation.'
                 rm -- "$second"
             fi
@@ -347,7 +358,7 @@ HELP
         printf 'Then: Setup complete. Logging trips.\n'
     fi
     printf 'Check the boot status card, GPS outdoors, WiFi uploads, and Device health.\n'
-    if [ "$(jq -r .kind "$temp/payload/manifest.json")" = enroll ]; then
+    if [ "$bundle_kind" = enroll ]; then
         printf 'Wait for the first snapshot in Device health, then run this script again with --cleanup (app only).\n'
     fi
 )

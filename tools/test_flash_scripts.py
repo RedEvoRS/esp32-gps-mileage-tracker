@@ -486,6 +486,60 @@ elif ("erase-flash" in args or "erase_flash" in args) and os.environ["FLASH_TEST
                         self.assertNotIn(word, output)
                         self.assertFalse(any(word in arg for command in commands for arg in command), commands)
 
+    def wrap_tool(self, name, condition):
+        # A PATH wrapper that runs the real tool, passes its output through,
+        # then exits 5 when the shell condition holds. Correct output with a
+        # failed status must still stop the helper.
+        real = shutil.which(name)
+        wrapper = self.folder / name
+        wrapper.write_text(
+            "#!/bin/bash\n"
+            f'out=$("{real}" "$@"; printf x) || exit 9\n'
+            'out=${out%x}\n'
+            'printf "%s" "$out"\n'
+            f"if {condition}; then exit 5; fi\n", encoding="ascii")
+        wrapper.chmod(0o700)
+        self.addCleanup(wrapper.unlink, missing_ok=True)
+        return wrapper
+
+    def test_failed_producers_stop_before_erase(self):
+        # Each case gives correct output but a failed exit status.
+        cases = (
+            ("od", "true", False),
+            # Only the app part: the table digest check already failed closed.
+            ("sha256sum", '[[ "$*" == *app.bin ]]', False),
+            ("wc", "true", False),
+            # Only the backup-size reads see 8 MiB, after both backup reads.
+            ("wc", '[ "${out// /}" = $\'8388608\\n\' ]', True),
+        )
+        for name, condition, after_backup in cases:
+            with self.subTest(tool=name, after_backup=after_backup):
+                wrapper = self.wrap_tool(name, condition)
+                try:
+                    code, output, commands = self.interactive(["--first-install"], "\nERASE\n")
+                finally:
+                    wrapper.unlink()
+                self.assertNotEqual(code, 0, output)
+                reads = sum(any("read-flash" in arg for arg in command) for command in commands)
+                self.assertEqual(reads, 2 if after_backup else 0, commands)
+                for word in ("erase-flash", "write-flash"):
+                    self.assertFalse(any(word in arg for command in commands for arg in command), commands)
+
+    def test_failed_kind_read_stops_before_device_operations(self):
+        # The kind decides the enrollment cleanup instruction after the write;
+        # it is read once, before any device operation.
+        self.manifest["kind"] = "enroll"
+        self.save(self.manifest)
+        wrapper = self.wrap_tool("jq", 'printf "%s\\n" "$@" | grep -qx ".kind"')
+        code, output, commands = self.interactive(["--first-install"], "\nERASE\n")
+        wrapper.unlink()
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("Cannot read the firmware kind.", output)
+        self.assertEqual([command for command in commands if command != ["version"]], [])
+        code, output, commands = self.interactive(["--first-install"], "\nERASE\n")
+        self.assertEqual(code, 0, output)
+        self.assertIn("run this script again with --cleanup", output)
+
     def test_update_cleanup_never_erase_and_skip_requires_first(self):
         self.manifest["kind"] = "normal"
         self.save(self.manifest)
