@@ -89,6 +89,19 @@ class FlashPartitionLimitsTests(unittest.TestCase):
                 source = (ROOT / "install" / filename).read_text(encoding="utf-8")
                 self.assertEqual(script_limits(source, filename.endswith("ps1")), expected_limits())
 
+    def test_both_scripts_match_spiffs_store_sizes(self):
+        spiffs_start, spiffs_end = partition_regions()["spiffs"]
+        spiffs_size = spiffs_end - spiffs_start
+        for filename in ("flash.sh", "flash.ps1"):
+            with self.subTest(script=filename):
+                source = (ROOT / "install" / filename).read_text(encoding="utf-8")
+                if filename.endswith(".ps1"):
+                    large = re.findall(r"\$spiffsOffset\s+-eq\s+(0x[0-9a-fA-F]+)\s+-and\s+\$spiffsSize\s+-eq\s+(0x[0-9a-fA-F]+)", source)
+                else:
+                    large = re.findall(r'\[\s*"\$spiffs_offset"\s+-eq\s+\$\(\((0x[0-9a-fA-F]+)\)\)\s*\]\s*&&\s*\[\s*"\$spiffs_size"\s+-eq\s+\$\(\((0x[0-9a-fA-F]+)\)\)\s*\]', source)
+                parsed = [(int(off, 0), int(size, 0)) for off, size in large]
+                self.assertEqual(parsed, [(spiffs_start, spiffs_size), (0x190000, 0x260000)])
+
     def test_every_changed_limit_is_detected(self):
         for filename in ("flash.sh", "flash.ps1"):
             source = (ROOT / "install" / filename).read_text(encoding="utf-8")

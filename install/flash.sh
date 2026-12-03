@@ -23,6 +23,104 @@ tracker_flash() (
         if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d ' ' -f1
         else shasum -a 256 "$1" | cut -d ' ' -f1; fi
     }
+    flash_md5() {
+        if command -v md5sum >/dev/null; then md5sum | cut -d ' ' -f1
+        elif command -v md5 >/dev/null; then md5 -q
+        elif command -v openssl >/dev/null; then openssl dgst -md5 -r | cut -d ' ' -f1
+        else return 1; fi
+    }
+    flash_format_mib() {
+        local bytes=$1 whole rem frac
+        whole=$((bytes / 1048576))
+        rem=$((bytes % 1048576))
+        frac=$(((rem * 1000 + 524288) / 1048576))
+        if [ "$frac" -ge 1000 ]; then whole=$((whole + 1)); frac=0; fi
+        printf '%d.%03d MiB' "$whole" "$frac"
+    }
+    flash_spiffs_info() {
+        local file=$1 file_size i j entries=0 ended=0 spiffs_found=0 spiffs_offset=0 spiffs_size=0
+        local magic ptype poff psize label_hex expected_md5 actual_md5 all_ff layout
+        local -a bytes=() line_bytes=()
+        [ -f "$file" ] && [ ! -L "$file" ] && [ -r "$file" ] || return 1
+        file_size=$(wc -c < "$file")
+        [ "$file_size" -gt 0 ] && [ "$file_size" -le 4096 ] && [ $((file_size % 32)) -eq 0 ] || return 1
+        while read -r -a line_bytes; do
+            if [ "${#line_bytes[@]}" -gt 0 ]; then bytes+=("${line_bytes[@]}"); fi
+        done < <(od -An -tx1 -v "$file" | tr 'A-F' 'a-f')
+        [ "${#bytes[@]}" -eq "$file_size" ] || return 1
+        for ((i=0; i<file_size; i+=32)); do
+            magic="${bytes[i]}${bytes[i+1]}"
+            if [ "$magic" = aa50 ]; then
+                ptype=$((16#${bytes[i+2]}))
+                poff=$((16#${bytes[i+7]}${bytes[i+6]}${bytes[i+5]}${bytes[i+4]}))
+                psize=$((16#${bytes[i+11]}${bytes[i+10]}${bytes[i+9]}${bytes[i+8]}))
+                [ "$psize" -gt 0 ] || return 1
+                label_hex=''
+                for ((j=12; j<28; j++)); do
+                    [ "${bytes[i+j]}" = 00 ] && break
+                    label_hex+="${bytes[i+j]}"
+                done
+                if [ "$ptype" -eq 1 ] && [ "$label_hex" = 737069666673 ]; then
+                    [ "$spiffs_found" -eq 0 ] || return 1
+                    spiffs_found=1
+                    spiffs_offset=$poff
+                    spiffs_size=$psize
+                fi
+                entries=$((entries + 1))
+            elif [ "$magic" = ebeb ]; then
+                [ "$entries" -gt 0 ] || return 1
+                for ((j=2; j<16; j++)); do
+                    [ "${bytes[i+j]}" = ff ] || return 1
+                done
+                expected_md5=''
+                for ((j=16; j<32; j++)); do
+                    expected_md5+="${bytes[i+j]}"
+                done
+                actual_md5=$(dd if="$file" bs=32 count="$entries" 2>/dev/null | flash_md5 | tr 'A-F' 'a-f') || return 1
+                [ -n "$actual_md5" ] && [ "$actual_md5" = "$expected_md5" ] || return 1
+                for ((j=i+32; j<file_size; j++)); do
+                    [ "${bytes[j]}" = ff ] || return 1
+                done
+                ended=1
+                break
+            else
+                all_ff=1
+                for ((j=0; j<32; j++)); do
+                    if [ "${bytes[i+j]}" != ff ]; then all_ff=0; break; fi
+                done
+                [ "$all_ff" -eq 1 ] && [ "$entries" -gt 0 ] || return 1
+                for ((j=i+32; j<file_size; j++)); do
+                    [ "${bytes[j]}" = ff ] || return 1
+                done
+                ended=1
+                break
+            fi
+        done
+        [ "$ended" -eq 1 ] && [ "$entries" -gt 0 ] && [ "$spiffs_found" -eq 1 ] || return 1
+        layout=unknown
+        if [ "$spiffs_offset" -eq $((0x190000)) ] && [ "$spiffs_size" -eq $((0x660000)) ]; then
+            layout=large
+        elif [ "$spiffs_offset" -eq $((0x190000)) ] && [ "$spiffs_size" -eq $((0x260000)) ]; then
+            layout=old
+        fi
+        printf '%s\t0x%x\t0x%x\n' "$layout" "$spiffs_offset" "$spiffs_size"
+    }
+    flash_store_summary() {
+        local layout=$1 offset=$2 size=$3
+        case $layout in
+            large) printf "Bundle internal trip store (spiffs): larger store (6.375 MiB, about 15 h; offset %s, size %s). A first install moves the board to this larger store; an app-only update keeps the board's current layout.\n" "$offset" "$size" ;;
+            old) printf "Bundle internal trip store (spiffs): old smaller store (2.375 MiB, about 5-6 h; offset %s, size %s). A first install writes this smaller store, not the 6.375 MiB store; an app-only update keeps the board's current layout.\n" "$offset" "$size" ;;
+            *) printf "Bundle internal trip store (spiffs): unrecognised layout (%s; offset %s, size %s). A first install writes this unrecognised store, not the 6.375 MiB store; an app-only update keeps the board's current layout.\n" "$(flash_format_mib "$((size))")" "$offset" "$size" ;;
+        esac
+    }
+    flash_erase_store_note() {
+        local layout=$1 offset=$2 size=$3
+        case $layout in
+            large) printf 'First-install layout: this bundle gives the larger 6.375 MiB internal store (offset %s, size %s).\n' "$offset" "$size" ;;
+            old) printf 'WARNING: This bundle has the old 2.375 MiB internal store (offset %s, size %s). After the erase, the board will have the small 2.375 MiB store, not the larger 6.375 MiB store.\n' "$offset" "$size" ;;
+            *) printf 'WARNING: This bundle has an unrecognised internal store (%s; offset %s, size %s). After the erase, the board will not have the standard 6.375 MiB store.\n' "$(flash_format_mib "$((size))")" "$offset" "$size" ;;
+        esac
+    }
     flash_validate() {
         local dir=$1 cleanup=$2 name offset file digest start size end previous=0
         [ -f "$dir/manifest.json" ] && [ ! -L "$dir/manifest.json" ] || return 1
@@ -30,7 +128,7 @@ tracker_flash() (
           def hex: type == "string" and test("^0x[0-9a-fA-F]{1,8}$");
           .schema == 1 and .chip == "esp32s3" and
           (.kind == "enroll" or .kind == "normal") and
-          (.version | type == "string") and (.commit | test("^[0-9a-fA-F]{40}$")) and
+          (.version | type == "string" and test("\\S")) and (.commit | test("^[0-9a-fA-F]{40}$")) and
           (.fqbn | startswith("esp32:esp32:esp32s3:")) and
           (.flash_mode == "dio" or .flash_mode == "qio" or .flash_mode == "dout" or .flash_mode == "qout") and
           (.flash_freq == "80m" or .flash_freq == "40m" or .flash_freq == "20m") and
@@ -57,6 +155,7 @@ tracker_flash() (
             esac
             previous=$end
         done < <(flash_parts "$dir" true)
+        flash_spiffs_info "$dir/partitions.bin" >/dev/null || return 1
     }
     flash_parts() {
         local dir=$1 first=$2
@@ -180,7 +279,11 @@ HELP
         scp -rq "$server:${install_dir%/}/firmware-out/$value/" "$temp/payload" || flash_die 'Firmware copy failed.'
     fi
     chmod -R go-rwx "$temp"
-    flash_validate "$temp/payload" "$cleanup" || flash_die 'Invalid firmware manifest, unsafe offsets, kind, size or checksum.'
+    flash_validate "$temp/payload" "$cleanup" || flash_die 'Invalid firmware manifest, partition table, unsafe offsets, kind, size or checksum.'
+    local bundle_version spiffs_line spiffs_layout spiffs_offset spiffs_size
+    bundle_version=$(jq -r .version "$temp/payload/manifest.json")
+    spiffs_line=$(flash_spiffs_info "$temp/payload/partitions.bin") || flash_die 'Invalid firmware manifest, partition table, unsafe offsets, kind, size or checksum.'
+    IFS=$'\t' read -r spiffs_layout spiffs_offset spiffs_size <<< "$spiffs_line"
     if [ -z "$esptool" ]; then flash_tool; fi
     version=$("$esptool" version 2>&1) || flash_die 'Cannot run esptool; use a standalone v4 or v5 executable.'
     if [[ $version =~ v?([45])\.[0-9]+ ]]; then major=${BASH_REMATCH[1]}; else flash_die 'esptool v4 or v5 required.'; fi
@@ -193,6 +296,8 @@ HELP
     fi
     printf 'Tracker flash (%s). Keep the LoRa antenna attached; use a USB data cable.\n' "$(flash_label "$RELEASE_TAG")"
     printf 'Close serial monitors. The port can change in download mode.\n'
+    printf 'Firmware bundle to install: %s\n' "$bundle_version"
+    flash_store_summary "$spiffs_layout" "$spiffs_offset" "$spiffs_size"
     if [ "$first" != true ] && [ "$cleanup" != true ] && [ "$dry" != true ]; then
         value=$(flash_prompt 'First install (new board, or full re-provision; never for a routine update)? Backup, full erase, write four parts? [y/N]: ')
         case $value in y|Y|yes|YES) first=true ;; esac
@@ -243,6 +348,7 @@ HELP
         printf 'WARNING: This wipes everything on the board internal flash, including settings (trip counter, diagnostics enrollment record) and any trips on internal flash.\n'
         printf 'Use this for a new board, or an intentional full re-provision after uploading or backing up any internal trips. Never for a routine update; use the default update instead.\n'
         printf 'Trips on the SD card are not touched. On an existing tracker, keep the enrolled SD card in for the first boot, then check Device health.\n'
+        flash_erase_store_note "$spiffs_layout" "$spiffs_offset" "$spiffs_size"
         if [ "$dry" = true ]; then
             printf 'DRY RUN: A real first install requires typing ERASE. Backup verification is skipped only with explicit skip-backup.\n'
         else

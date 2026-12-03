@@ -39,6 +39,102 @@ function Invoke-TrackerFlash {
             if ($First -or $name -eq 'app') { $Manifest.parts | Where-Object { $_.name -ceq $name } }
         }
     }
+    function Format-FlashMiB {
+        param([long]$Bytes)
+        [long]$whole = [Math]::Floor($Bytes / 1048576)
+        [long]$rem = $Bytes % 1048576
+        [long]$frac = [Math]::Floor((($rem * 1000) + 524288) / 1048576)
+        if ($frac -ge 1000) { $whole++; $frac = 0 }
+        return ('{0}.{1:D3} MiB' -f $whole, $frac)
+    }
+    function Get-FlashSpiffsPartition {
+        param([string]$PartitionFile)
+        if (-not (Test-Path -LiteralPath $PartitionFile -PathType Leaf)) { throw 'Partition table file is missing.' }
+        $item = Get-Item -LiteralPath $PartitionFile
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Partition table must be a regular file.' }
+        if ($item.Length -le 0 -or $item.Length -gt 4096 -or ($item.Length % 32) -ne 0) { throw 'Partition table size is invalid or truncated.' }
+        [byte[]]$bytes = [IO.File]::ReadAllBytes($PartitionFile)
+        if ($bytes.Length -ne $item.Length) { throw 'Partition table read size mismatch.' }
+        $entries = 0
+        $ended = $false
+        $spiffsFound = $false
+        [long]$spiffsOffset = 0
+        [long]$spiffsSize = 0
+        for ($i = 0; $i -lt $bytes.Length; $i += 32) {
+            if ($bytes[$i] -eq 0xAA -and $bytes[$i + 1] -eq 0x50) {
+                $type = $bytes[$i + 2]
+                [long]$offset = [long]$bytes[$i + 4] + ([long]$bytes[$i + 5] * 256) + ([long]$bytes[$i + 6] * 65536) + ([long]$bytes[$i + 7] * 16777216)
+                [long]$size = [long]$bytes[$i + 8] + ([long]$bytes[$i + 9] * 256) + ([long]$bytes[$i + 10] * 65536) + ([long]$bytes[$i + 11] * 16777216)
+                if ($size -le 0) { throw 'Partition entry has zero size.' }
+                $labelLen = 0
+                while ($labelLen -lt 16 -and $bytes[$i + 12 + $labelLen] -ne 0) { $labelLen++ }
+                $label = [Text.Encoding]::ASCII.GetString($bytes, $i + 12, $labelLen)
+                if ($type -eq 1 -and $label -ceq 'spiffs') {
+                    if ($spiffsFound) { throw 'Duplicate spiffs data partition.' }
+                    $spiffsFound = $true
+                    $spiffsOffset = $offset
+                    $spiffsSize = $size
+                }
+                $entries++
+            } elseif ($bytes[$i] -eq 0xEB -and $bytes[$i + 1] -eq 0xEB) {
+                if ($entries -eq 0) { throw 'Empty partition table before MD5 entry.' }
+                for ($j = 2; $j -lt 16; $j++) {
+                    if ($bytes[$i + $j] -ne 0xFF) { throw 'Malformed partition table MD5 header.' }
+                }
+                $md5 = [Security.Cryptography.MD5]::Create()
+                try { [byte[]]$actual = $md5.ComputeHash($bytes, 0, $i) } finally { $md5.Dispose() }
+                for ($j = 0; $j -lt 16; $j++) {
+                    if ($actual[$j] -ne $bytes[$i + 16 + $j]) { throw 'Partition table MD5 mismatch.' }
+                }
+                for ($j = $i + 32; $j -lt $bytes.Length; $j++) {
+                    if ($bytes[$j] -ne 0xFF) { throw 'Unexpected non-0xFF bytes after partition table MD5.' }
+                }
+                $ended = $true
+                break
+            } else {
+                $allFf = $true
+                for ($j = 0; $j -lt 32; $j++) {
+                    if ($bytes[$i + $j] -ne 0xFF) { $allFf = $false; break }
+                }
+                if (-not $allFf -or $entries -eq 0) { throw 'Malformed partition table entry.' }
+                for ($j = $i + 32; $j -lt $bytes.Length; $j++) {
+                    if ($bytes[$j] -ne 0xFF) { throw 'Unexpected non-0xFF bytes after partition table terminator.' }
+                }
+                $ended = $true
+                break
+            }
+        }
+        if (-not $ended -or $entries -eq 0 -or -not $spiffsFound) { throw 'Partition table is truncated or missing the spiffs data partition.' }
+        $layout = 'unknown'
+        if ($spiffsOffset -eq 0x190000 -and $spiffsSize -eq 0x660000) { $layout = 'large' }
+        elseif ($spiffsOffset -eq 0x190000 -and $spiffsSize -eq 0x260000) { $layout = 'old' }
+        return [pscustomobject]@{
+            Layout = $layout
+            Offset = $spiffsOffset
+            Size = $spiffsSize
+            SizeLabel = (Format-FlashMiB $spiffsSize)
+        }
+    }
+    function Format-FlashStoreSummary {
+        param($Spiffs)
+        $offHex = '0x{0:x}' -f $Spiffs.Offset
+        $sizeHex = '0x{0:x}' -f $Spiffs.Size
+        switch -CaseSensitive ($Spiffs.Layout) {
+            'large' { return "Bundle internal trip store (spiffs): larger store (6.375 MiB, about 15 h; offset $offHex, size $sizeHex). A first install moves the board to this larger store; an app-only update keeps the board's current layout." }
+            'old' { return "Bundle internal trip store (spiffs): old smaller store (2.375 MiB, about 5-6 h; offset $offHex, size $sizeHex). A first install writes this smaller store, not the 6.375 MiB store; an app-only update keeps the board's current layout." }
+            default { return "Bundle internal trip store (spiffs): unrecognised layout ($($Spiffs.SizeLabel); offset $offHex, size $sizeHex). A first install writes this unrecognised store, not the 6.375 MiB store; an app-only update keeps the board's current layout." }
+        }
+    }
+    function Format-FlashEraseStoreNote {
+        param($Spiffs)
+        $offHex = '0x{0:x}' -f $Spiffs.Offset
+        $sizeHex = '0x{0:x}' -f $Spiffs.Size
+        switch -CaseSensitive ($Spiffs.Layout) {
+            'large' { return "First-install layout: this bundle gives the larger 6.375 MiB internal store (offset $offHex, size $sizeHex)." }
+            'old' { return "WARNING: This bundle has the old 2.375 MiB internal store (offset $offHex, size $sizeHex). After the erase, the board will have the small 2.375 MiB store, not the larger 6.375 MiB store." }
+            default { return "WARNING: This bundle has an unrecognised internal store ($($Spiffs.SizeLabel); offset $offHex, size $sizeHex). After the erase, the board will not have the standard 6.375 MiB store." }
+        }
+    }
     function Test-FlashManifest {
         param([string]$Folder, [bool]$IsCleanup)
         $manifestPath = Join-Path $Folder 'manifest.json'
@@ -46,7 +142,7 @@ function Invoke-TrackerFlash {
         $m = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
         if (($m.schema -isnot [int] -and $m.schema -isnot [long]) -or $m.schema -ne 1 -or $m.chip -cne 'esp32s3' -or
             $m.kind -cnotin @('enroll', 'normal') -or ($IsCleanup -and $m.kind -cne 'normal') -or
-            $m.version -isnot [string] -or $m.commit -cnotmatch '^[0-9a-fA-F]{40}$' -or
+            $m.version -isnot [string] -or [string]::IsNullOrWhiteSpace($m.version) -or $m.commit -cnotmatch '^[0-9a-fA-F]{40}$' -or
             $m.fqbn -cnotlike 'esp32:esp32:esp32s3:*' -or
             $m.flash_mode -cnotin @('dio', 'qio', 'dout', 'qout') -or
             $m.flash_freq -cnotin @('80m', '40m', '20m') -or $m.flash_size -cne '8MB' -or
@@ -77,6 +173,7 @@ function Invoke-TrackerFlash {
             if (-not $safe) { throw 'Part crosses a reserved region (NVS or trip storage), does not start at its required offset, or app_offset differs.' }
             $previous = $end
         }
+        $null = Get-FlashSpiffsPartition (Join-Path $Folder 'partitions.bin')
         return $m
     }
     function Select-FlashPort {
@@ -216,8 +313,11 @@ The standalone esptool version is pinned independently of the tracker release.
             } finally { $ErrorActionPreference = $savedPreference }
             if ($copyExitCode -ne 0) { throw 'Firmware copy failed. If launched from Git Bash, its msys scp may not use the Windows SSH agent (Connection closed); retry from a normal PowerShell window with Windows OpenSSH installed.' }
         }
-        try { $manifest = Test-FlashManifest $payload ([bool]$Cleanup) }
-        catch { throw 'Invalid firmware manifest, unsafe offsets, kind, size or checksum.' }
+        try {
+            $manifest = Test-FlashManifest $payload ([bool]$Cleanup)
+            $spiffs = Get-FlashSpiffsPartition (Join-Path $payload 'partitions.bin')
+        }
+        catch { throw 'Invalid firmware manifest, partition table, unsafe offsets, kind, size or checksum.' }
         if (-not $Esptool) {
             if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -and $env:PROCESSOR_ARCHITEW6432 -ne 'AMD64') {
                 throw 'The pinned Windows standalone release is x64. Supply -Esptool for another architecture.'
@@ -245,6 +345,8 @@ The standalone esptool version is pinned independently of the tracker release.
         }
         Write-Host "Tracker flash ($(Get-FlashLabel $releaseTag)). Keep the LoRa antenna attached; use a USB data cable."
         Write-Host 'Close serial monitors. Native USB needs no Windows driver; COM number can change in download mode.'
+        Write-Host "Firmware bundle to install: $($manifest.version)"
+        Write-Host (Format-FlashStoreSummary $spiffs)
         if (-not $FirstInstall -and -not $Cleanup -and -not $DryRun) {
             $FirstInstall = (Read-Host 'First install (new board, or full re-provision; never for a routine update)? Backup, full erase, write four parts? [y/N]') -match '^(y|yes)$'
         }
@@ -310,6 +412,7 @@ The standalone esptool version is pinned independently of the tracker release.
             Write-Host 'WARNING: This wipes everything on the board internal flash, including settings (trip counter, diagnostics enrollment record) and any trips on internal flash.'
             Write-Host 'Use this for a new board, or an intentional full re-provision after uploading or backing up any internal trips. Never for a routine update; use the default update instead.'
             Write-Host 'Trips on the SD card are not touched. On an existing tracker, keep the enrolled SD card in for the first boot, then check Device health.'
+            Write-Host (Format-FlashEraseStoreNote $spiffs)
             if ($DryRun) { Write-Host 'DRY RUN: A real first install requires typing ERASE. Backup verification is skipped only with explicit SkipBackup.' }
             elseif ((Read-Host 'Type ERASE to erase the whole internal flash') -cne 'ERASE') { throw 'Erase confirmation refused; nothing erased or written.' }
             Invoke-FlashCommand ($common + @($eraseCommand))

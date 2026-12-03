@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -21,19 +22,49 @@ from test_flash_partition_limits import PARTITION_TABLE_OFFSET, partition_region
 ROOT = Path(__file__).resolve().parents[1]
 REGIONS = partition_regions()
 APP_START, APP_END = REGIONS["factory"]
+SPIFFS_START, SPIFFS_END = REGIONS["spiffs"]
+LARGE_PARTITIONS = [
+    ("nvs", 1, 2, 0x9000, 0x5000),
+    ("otadata", 1, 0, 0xE000, 0x2000),
+    ("factory", 0, 0, 0x10000, 0x180000),
+    ("spiffs", 1, 0x82, SPIFFS_START, SPIFFS_END - SPIFFS_START),
+    ("coredump", 1, 3, 0x7F0000, 0x10000),
+]
+OLD_PARTITIONS = [
+    ("nvs", 1, 2, 0x9000, 0x5000),
+    ("otadata", 1, 0, 0xE000, 0x2000),
+    ("factory", 0, 0, 0x10000, 0x180000),
+    ("spiffs", 1, 0x82, 0x190000, 0x260000),
+    ("coredump", 1, 3, 0x3F0000, 0x10000),
+]
 
 
-def fixture(folder):
+def build_partition_table(entries, *, include_md5=True, pad_to=0xC00):
+    raw = bytearray()
+    for name, ptype, subtype, offset, size in entries:
+        label = name.encode("ascii")[:16].ljust(16, b"\x00")
+        raw += struct.pack("<2sBBII16sI", b"\xaa\x50", ptype, subtype, offset, size, label, 0)
+    if include_md5:
+        digest = hashlib.md5(raw).digest()
+        raw += b"\xeb\xeb" + (b"\xff" * 14) + digest
+    if len(raw) < pad_to:
+        raw += b"\xff" * (pad_to - len(raw))
+    return bytes(raw)
+
+
+def fixture(folder, *, partitions=None, version="v0.08+0123456789"):
+    if partitions is None:
+        partitions = build_partition_table(LARGE_PARTITIONS)
     manifest = {
         "schema": 1, "chip": "esp32s3", "kind": "enroll",
-        "version": "v0.08+0123456789", "commit": "0" * 40,
+        "version": version, "commit": "0" * 40,
         "fqbn": "esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,FlashSize=8M,PSRAM=enabled",
         "flash_mode": "dio", "flash_freq": "80m", "flash_size": "8MB",
         "device_id": "test-device", "app_offset": hex(APP_START), "parts": [],
     }
     for name, offset in (("bootloader", "0x0"), ("partitions", hex(PARTITION_TABLE_OFFSET)),
                          ("boot_app0", hex(REGIONS["otadata"][0])), ("app", hex(APP_START))):
-        content = (name + " synthetic test bytes").encode("ascii")
+        content = partitions if name == "partitions" else (name + " synthetic test bytes").encode("ascii")
         (folder / (name + ".bin")).write_bytes(content)
         manifest["parts"].append({"name": name, "file": name + ".bin",
                                   "offset": offset,
@@ -180,6 +211,8 @@ class BashFlashTests(unittest.TestCase):
                 self.assertEqual(result.stdout.count("read-flash" if major == 5 else "read_flash"), 2 if first else 0)
                 commands = [line for line in result.stdout.splitlines() if line.startswith("DRY RUN:") and "--chip" in line]
                 self.assertIn("Tracker flash (development checkout).", result.stdout)
+                self.assertIn("Firmware bundle to install: v0.08+0123456789", result.stdout)
+                self.assertIn("Bundle internal trip store (spiffs): larger store (6.375 MiB", result.stdout)
                 reset = "no-reset" if first else "default-reset"
                 if major == 4:
                     reset = reset.replace("-", "_")
@@ -195,6 +228,8 @@ class BashFlashTests(unittest.TestCase):
                     self.assertIn("an intentional full re-provision", result.stdout)
                     self.assertIn("Never for a routine update", result.stdout)
                     self.assertNotIn("wrong for a tracker already running this project", result.stdout)
+                    self.assertIn("First-install layout: this bundle gives the larger 6.375 MiB internal store", result.stdout)
+                    self.assertNotIn("small 2.375 MiB store", result.stdout)
                     self.assertIn("LittleFS partition is fully erased; provisioning trip storage.", result.stdout)
                     self.assertIn("Setup complete. Logging trips.", result.stdout)
                 self.assertEqual(list(self.folder.glob("tracker-firmware.*")), [])
@@ -400,6 +435,124 @@ elif ("erase-flash" in args or "erase_flash" in args) and os.environ["FLASH_TEST
                 code, output, commands = self.interactive(options, replies, "stderr", major)
                 self.assertEqual(code, 0, output)
                 self.assertEqual(len(commands), 3)
+
+    def test_partition_table_parsing_and_malformed_rejection(self):
+        large = build_partition_table(LARGE_PARTITIONS)
+        old = build_partition_table(OLD_PARTITIONS)
+        no_md5 = build_partition_table(LARGE_PARTITIONS, include_md5=False)
+        custom = build_partition_table([
+            ("nvs", 1, 2, 0x9000, 0x5000),
+            ("factory", 0, 0, 0x10000, 0x180000),
+            ("spiffs", 1, 0x82, 0x190000, 0x300000),
+        ])
+        shifted = build_partition_table([
+            ("nvs", 1, 2, 0x9000, 0x5000),
+            ("spiffs", 1, 0x82, 0x200000, 0x660000),
+        ])
+        part = self.folder / "check.bin"
+        for label, data, expected in (
+            ("large", large, "large\t0x190000\t0x660000"),
+            ("no_md5", no_md5, "large\t0x190000\t0x660000"),
+            ("old", old, "old\t0x190000\t0x260000"),
+            ("custom", custom, "unknown\t0x190000\t0x300000"),
+            ("shifted", shifted, "unknown\t0x200000\t0x660000"),
+        ):
+            with self.subTest(case=label):
+                part.write_bytes(data)
+                self.assertEqual(self.run_bash('flash_spiffs_info "$2"', str(part)), expected)
+        self.assertIn("moves the board to this larger store",
+                      self.run_bash('flash_store_summary large 0x190000 0x660000'))
+        old_summary = self.run_bash('flash_store_summary old 0x190000 0x260000')
+        self.assertIn("old smaller store (2.375 MiB", old_summary)
+        self.assertNotIn("moves the board to this larger store", old_summary)
+        self.assertIn("small 2.375 MiB store",
+                      self.run_bash('flash_erase_store_note old 0x190000 0x260000'))
+        self.assertIn("unrecognised layout (3.000 MiB",
+                      self.run_bash('flash_store_summary unknown 0x190000 0x300000'))
+        self.assertIn("unrecognised internal store (3.000 MiB",
+                      self.run_bash('flash_erase_store_note unknown 0x190000 0x300000'))
+
+        bad_md5 = bytearray(large)
+        bad_md5[160 + 16] ^= 0x01
+        bad_md5_hdr = bytearray(large)
+        bad_md5_hdr[160 + 2] = 0x00
+        bad_tail = bytearray(large)
+        bad_tail[192] = 0x00
+        bad_cases = {
+            "ascii": b"partitions synthetic test bytes",
+            "empty": b"",
+            "truncated_mid": large[:50],
+            "truncated_aligned": build_partition_table(LARGE_PARTITIONS, include_md5=False, pad_to=160),
+            "bad_md5": bytes(bad_md5),
+            "bad_md5_hdr": bytes(bad_md5_hdr),
+            "bad_tail": bytes(bad_tail),
+            "all_ff": b"\xff" * 32,
+            "missing_spiffs": build_partition_table([("nvs", 1, 2, 0x9000, 0x5000)]),
+            "app_spiffs": build_partition_table([("spiffs", 0, 0, 0x190000, 0x660000)]),
+            "dup_spiffs": build_partition_table([
+                ("spiffs", 1, 0x82, 0x190000, 0x260000),
+                ("spiffs", 1, 0x82, 0x400000, 0x260000),
+            ]),
+            "zero_size": build_partition_table([("spiffs", 1, 0x82, 0x190000, 0)]),
+        }
+        for name, data in bad_cases.items():
+            with self.subTest(bad=name):
+                part.write_bytes(data)
+                self.run_bash('flash_spiffs_info "$2"', str(part), success=False)
+                if data:
+                    self.manifest = fixture(self.folder, partitions=data)
+                    self.run_bash('flash_validate "$1" false', success=False)
+        if os.geteuid() != 0:
+            part.write_bytes(large)
+            part.chmod(0o000)
+            try:
+                self.run_bash('flash_spiffs_info "$2"', str(part), success=False)
+            finally:
+                part.chmod(0o600)
+        self.manifest = fixture(self.folder, version="")
+        self.run_bash('flash_validate "$1" false', success=False)
+
+    def test_old_table_warns_but_succeeds_and_malformed_fails_before_prompts(self):
+        old = build_partition_table(OLD_PARTITIONS)
+        self.manifest = fixture(self.folder, partitions=old, version="v1.10+abcdef1234")
+        code, output, commands = self.interactive([], "yes\n\nERASE\n")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Firmware bundle to install: v1.10+abcdef1234", output)
+        self.assertIn("old smaller store (2.375 MiB", output)
+        self.assertNotIn("moves the board to this larger store", output)
+        self.assertIn("After the erase, the board will have the small 2.375 MiB store", output)
+        self.assertLess(output.index("Firmware bundle to install:"), output.index("Download mode: hold BOOT"))
+        self.assertLess(output.index("After the erase, the board will have the small 2.375 MiB store"),
+                        output.index("First install writes four separate parts"))
+        self.assertIn("erase-flash", commands[-2])
+        self.assertIn("write-flash", commands[-1])
+
+        # Refusing ERASE on an old-table bundle still shows the warning first and never erases.
+        code, output, commands = self.interactive(["--first-install"], "\nno\n")
+        self.assertNotEqual(code, 0)
+        self.assertIn("After the erase, the board will have the small 2.375 MiB store", output)
+        self.assertFalse(any("erase-flash" in c or "write-flash" in c for c in commands))
+
+        custom = build_partition_table([
+            ("nvs", 1, 2, 0x9000, 0x5000),
+            ("factory", 0, 0, 0x10000, 0x180000),
+            ("spiffs", 1, 0x82, 0x190000, 0x300000),
+        ])
+        self.manifest = fixture(self.folder, partitions=custom, version="v1.10+9999999999")
+        code, output, commands = self.interactive(["--first-install"], "\nERASE\n")
+        self.assertEqual(code, 0, output)
+        self.assertIn("unrecognised layout (3.000 MiB", output)
+        self.assertIn("unrecognised internal store (3.000 MiB", output)
+        self.assertIn("erase-flash", commands[-2])
+
+        bad = bytearray(build_partition_table(LARGE_PARTITIONS))
+        bad[160 + 16] ^= 0x01
+        self.manifest = fixture(self.folder, partitions=bytes(bad))
+        code, output, commands = self.interactive(["--first-install"], "\nERASE\n")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(commands, [])
+        self.assertNotIn("Type ERASE", output)
+        self.assertNotIn("Backup folder", output)
 
 
 if __name__ == "__main__":
