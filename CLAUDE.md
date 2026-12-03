@@ -528,7 +528,12 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   trip at this address" 404 for a removed, unknown or link-refused trip page,
   and lookups answer removed like unknown; the admin gets a link diagnostic.
   A summary or GPX linking outside `./data` makes the trip unreadable
-  (a merely missing GPX still counts). Only first-level `YYYY-MM` folders hold
+  (a merely missing GPX still counts). On Linux, the viewer opens resolved
+  trip paths component by component without following replacement links.
+  Directory stamps cache entry names, only for folders unchanged for 3 s
+  before the listing. Each scan rechecks trip paths and
+  aliases. Trip pages share one log load for navigation and merge suggestions.
+  Only first-level `YYYY-MM` folders hold
   trips; other folders are ignored. A month folder link that leads outside
   `./data` (or to it or above), dangles or loops, and a month folder the viewer
   can't read, each show once as a folder (`row_type=unreadable_folder`) with a

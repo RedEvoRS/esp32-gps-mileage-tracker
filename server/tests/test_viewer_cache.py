@@ -4,6 +4,8 @@ import json
 import os
 import sqlite3
 import threading
+import time
+import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -38,6 +40,71 @@ class SummaryCacheTests(unittest.TestCase):
             self.viewer.upsert_annotation("2026-01/drive", "other", "new note", "")
             self.assertEqual(self.viewer.load_trips()[0][0]["category"], "other")
             self.assertEqual(read.call_count, 1)
+
+    def test_month_name_cache_reuses_names_and_detects_changed_entries(self):
+        if not self.viewer.trip_merges.SAFE_PATH_OPEN:
+            self.skipTest("requires descriptor-relative directory listing")
+        month = self.path.parent.resolve()
+        # The folder was just written; list it as if it had settled long ago.
+        later = lambda: time.time_ns() + 60_000_000_000  # noqa: E731
+
+        def changed(step):
+            # Two changes can share one coarse timestamp tick (kernels without
+            # multigrain timestamps), so give each change its own folder mtime.
+            os.utime(month, ns=(time.time_ns(), time.time_ns() + step * 1_000_000_000))
+
+        with patch.object(self.viewer, "_month_names_clock", later):
+            names = self.viewer._month_trip_names(month)
+            self.assertIs(self.viewer._month_trip_names(month), names)
+            new = month / "other.json"
+            new.write_bytes(self.path.read_bytes())
+            changed(1)
+            self.assertEqual({trip["id"] for trip in self.viewer.load_trips()[0]}, {"drive", "other"})
+            new.unlink()
+            changed(2)
+            self.assertEqual({trip["id"] for trip in self.viewer.load_trips()[0]}, {"drive"})
+
+    def test_month_name_cache_relists_a_folder_changed_within_the_settle_window(self):
+        """A trip published in the same timestamp tick as a listing still appears.
+
+        Without multigrain timestamps (Linux before 6.13) a folder's mtime and
+        ctime move only once per clock tick, so a listing and a later publish can
+        share one stamp. The fake fstat freezes the stamp to model that.
+        """
+        if not self.viewer.trip_merges.SAFE_PATH_OPEN:
+            self.skipTest("requires descriptor-relative directory listing")
+        real_os = os
+        new = self.path.with_name("other.json")
+
+        def publish_in_same_tick(listed_seconds_after_change):
+            frozen = {}
+
+            class SameTickOs(types.ModuleType):
+                def __getattr__(self, name):
+                    return getattr(real_os, name)
+
+                @staticmethod
+                def fstat(fd):
+                    metadata = real_os.fstat(fd)
+                    return frozen.setdefault((metadata.st_dev, metadata.st_ino), metadata)
+
+            folder = real_os.stat(self.path.parent)
+            changed = max(folder.st_mtime_ns, folder.st_ctime_ns)
+            clock = lambda: changed + listed_seconds_after_change * 1_000_000_000  # noqa: E731
+            self.viewer._month_names_cache.clear()
+            with patch.object(self.viewer, "os", SameTickOs("os")), \
+                    patch.object(self.viewer, "_month_names_clock", clock):
+                self.assertEqual({trip["id"] for trip in self.viewer.load_trips()[0]}, {"drive"})
+                new.write_bytes(self.path.read_bytes())
+                ids = {trip["id"] for trip in self.viewer.load_trips()[0]}
+            new.unlink()
+            return ids
+
+        # Listed 1 s after the folder's last change: not cached, so the trip shows.
+        self.assertEqual(publish_in_same_tick(1), {"drive", "other"})
+        # Control: had that listing counted as settled, the frozen stamp would
+        # have served the old names. This is what the settle window prevents.
+        self.assertEqual(publish_in_same_tick(10), {"drive"})
 
     def test_same_size_in_place_edit_uses_nanosecond_mtime(self):
         self.viewer.load_trips()
@@ -230,9 +297,9 @@ class SummaryCacheTests(unittest.TestCase):
         self.viewer.load_trips()
         self.assertIn(other, self.viewer._summary_cache)
         other.unlink()
-        with patch.object(self.viewer, "load_trips", wraps=self.viewer.load_trips) as load:
+        with patch.object(self.viewer, "_month_choices", wraps=self.viewer._month_choices) as load:
             self.assertEqual(self.signed_in("admin").get("/trip/2026-01/drive").status_code, 200)
-            load.assert_called_once_with(include_removed=True)
+            self.assertEqual(load.call_count, 1)
         self.assertEqual(set(self.viewer._summary_cache), {self.path})
 
     def test_targeted_read_checks_only_its_own_cache_entries(self):
@@ -259,24 +326,20 @@ class SummaryCacheTests(unittest.TestCase):
             self.assertEqual((trips, unreadable), ([], []))
         self.assertNotIn(self.path, self.viewer._summary_cache)
 
-    def test_trip_missing_from_full_load_retries_once_then_returns_not_found(self):
-        with patch.object(self.viewer, "load_trips", return_value=([], [])) as load, patch.object(
-                self.viewer.app.logger, "warning") as warning:
+    def test_trip_missing_from_full_load_returns_not_found_without_rescanning(self):
+        original = self.viewer._load_trips
+
+        def changed(conn, *args, **kwargs):
+            if kwargs.get("trip_key") is None:
+                return [], []
+            return original(conn, *args, **kwargs)
+
+        with patch.object(self.viewer, "_load_trips", side_effect=changed) as load:
             response = self.signed_in("admin").get("/trip/2026-01/drive?year=2026")
         self.assertEqual(response.status_code, 404)
         self.assertNotIn("Location", response.headers)
+        self.assertIn(b"This trip is no longer available", response.data)
         self.assertEqual(load.call_count, 2)
-        warning.assert_called_once_with("Trip missing from full log after retry: %s", "2026-01/drive")
-
-    def test_trip_missing_from_first_full_load_can_recover_on_one_retry(self):
-        full = self.viewer.load_trips(include_removed=True)
-        with patch.object(self.viewer, "load_trips", side_effect=[([], []), full]) as load, patch.object(
-                self.viewer.app.logger, "warning") as warning:
-            response = self.signed_in("admin").get("/trip/2026-01/drive?year=2026")
-        self.assertEqual(response.status_code, 200)
-        self.assertNotIn("Location", response.headers)
-        self.assertEqual(load.call_count, 2)
-        warning.assert_not_called()
 
 
 class MergeCacheTransactionTests(unittest.TestCase):
@@ -462,23 +525,7 @@ class MergeCacheTransactionTests(unittest.TestCase):
     def test_lookup_and_track_do_not_scan_the_data_folder(self):
         _, second, merged = self.make_merge()
         plain = self.trip("c", 3600, .01)
-        root = self.viewer.DATA_ROOT
-        path_type = type(root)
-        original = path_type.glob
-        original_iterdir = path_type.iterdir
-        scanned = []
-
-        def glob(path, *args, **kwargs):
-            if path == root or root in path.parents:
-                scanned.append(path)
-            return original(path, *args, **kwargs)
-
-        def iterdir(path):
-            if path == root or root in path.parents:
-                scanned.append(path)
-            return original_iterdir(path)
-
-        with patch.object(path_type, "glob", glob), patch.object(path_type, "iterdir", iterdir):
+        with patch.object(self.viewer, "_month_choices", wraps=self.viewer._month_choices) as scan:
             for key in (plain, merged, second):
                 with self.subTest(key=key):
                     self.assertEqual(self.client.post(f"/trip/{key}/lookup-place",
@@ -486,8 +533,6 @@ class MergeCacheTransactionTests(unittest.TestCase):
                     response = self.client.get(f"/gpx/{key}")
                     self.assertEqual(response.status_code, 200)
                     response.close()
-        self.assertEqual(scanned, [])
-        # The same patch does see a full log load, so the check is live.
-        with patch.object(path_type, "glob", glob), patch.object(path_type, "iterdir", iterdir):
+            scan.assert_not_called()
             self.viewer.load_trips()
-        self.assertTrue(scanned)
+            scan.assert_called_once()

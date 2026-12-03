@@ -40,8 +40,8 @@ class ViewerWorkerIntegrationTests(unittest.TestCase):
         self.run_idle_connections(saturated=False, response_limit=1.5)
 
     def test_saturated_threads_recover_without_worker_deaths(self):
-        # Gunicorn 26.2.0 waits up to 5 s before deferring a new idle socket
-        # to its selector. Accepts need not be balanced: all nine spare sockets
+        # The gthread worker waits up to 5 s before deferring a new idle socket
+        # to its poller. Accepts need not be balanced: all nine spare sockets
         # can land on one worker, requiring two waves before a request runs.
         # Local runs measured 8-10 s; the bound leaves room for slower CI
         # runners; what matters is recovery without any worker being killed.

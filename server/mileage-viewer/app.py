@@ -58,6 +58,7 @@ import re
 import secrets
 import sqlite3
 import sys
+import time
 import json
 import math
 import unicodedata
@@ -67,6 +68,7 @@ from xml.parsers import expat
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zlib import adler32
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import (
@@ -796,13 +798,14 @@ def read_summary(json_path, *, root=None):
     so callers leave its miles out and report the trip as unreadable.
     """
     summary = None
+    root = DATA_ROOT.resolve() if root is None else root
     try:
-        json_path = trip_merges.checked_path(DATA_ROOT.resolve() if root is None else root, json_path)
+        json_path = trip_merges.checked_path(root, json_path)
     except ValueError:
         app.logger.warning("Unreadable trip summary path %s", json_path)
         return None, "the file could not be read"
     try:
-        with open(json_path, "r", encoding="utf-8") as fh:
+        with trip_merges.open_checked_file(root, json_path, "r", encoding="utf-8") as fh:
             summary = json.load(fh)
     except FileNotFoundError:
         problem = "the file is missing"
@@ -883,7 +886,7 @@ def _cached_summary(path, *, root=None):
 
 
 @contextmanager
-def _trip_read(include_removed=False, trip_key=None):
+def _trip_snapshot(load):
     """Yield a consistent DB snapshot, reserving a writer only for refresh."""
     with closing(sqlite3.connect(DB_PATH, timeout=30)) as conn, conn:
         conn.row_factory = sqlite3.Row
@@ -892,12 +895,20 @@ def _trip_read(include_removed=False, trip_key=None):
         # SQLite read snapshot: restart, then recheck everything under the lock.
         conn.execute("BEGIN")
         try:
-            trips, unreadable = _load_trips(conn, include_removed, refresh_merges=False,
-                                            trip_key=trip_key)
+            result = load(conn, False)
         except trip_merges.MergeRefreshNeeded:
             conn.rollback()
             conn.execute("BEGIN IMMEDIATE")
-            trips, unreadable = _load_trips(conn, include_removed, trip_key=trip_key)
+            result = load(conn, True)
+        yield conn, result
+
+
+@contextmanager
+def _trip_read(include_removed=False, trip_key=None):
+    def load(conn, refresh):
+        return _load_trips(conn, include_removed, refresh_merges=refresh, trip_key=trip_key)
+
+    with _trip_snapshot(load) as (conn, (trips, unreadable)):
         yield conn, trips, unreadable
 
 
@@ -931,23 +942,47 @@ def _month_mode_writable(metadata):
     return bool(metadata.st_mode & stat.S_IWOTH)
 
 
+_month_names_cache = {}
+_month_names_lock = Lock()
+# A folder's mtime/ctime only moves once per filesystem clock tick (milliseconds
+# on kernels without multigrain timestamps, 2 s on some filesystems), so a trip
+# published in the same tick as a listing can leave the stamp unchanged. Cache a
+# listing only when it started this long after the folder's last change; any
+# later change then gets a newer stamp. Busy folders are simply listed again.
+_MONTH_NAMES_SETTLE_NS = 3_000_000_000
+_month_names_clock = time.time_ns
+
+
 def _month_trip_names(checked_month):
-    """List a checked directory without following a replacement final link."""
+    """Reuse names only while a settled directory's entry stamp is unchanged."""
     # Listing an empty directory can succeed without search permission. One
     # metadata-class check per counted month catches that case without a walk.
     # access() can also fail on a race or I/O error, not only permissions;
     # conservative reporting is acceptable because the tracker keeps retrying.
+    if trip_merges.SAFE_PATH_OPEN and os.scandir in os.supports_fd:
+        with trip_merges.checked_directory(DATA_ROOT.resolve(), checked_month, listing=True) as fd:
+            if not os.access(".", os.R_OK | os.X_OK, dir_fd=fd):
+                raise PermissionError(errno.EACCES, "Month folder cannot be read or entered")
+            before = os.fstat(fd)
+            stamp = (before.st_dev, before.st_ino, before.st_mtime_ns, before.st_ctime_ns)
+            with _month_names_lock:
+                cached = _month_names_cache.get(checked_month)
+            if cached is not None and cached[0] == stamp:
+                return cached[1]
+            listed_at = _month_names_clock()
+            with os.scandir(fd) as entries:
+                names = tuple(entry.name for entry in entries)
+            after = os.fstat(fd)
+            settled = listed_at - max(before.st_mtime_ns, before.st_ctime_ns) > _MONTH_NAMES_SETTLE_NS
+            if settled and stamp == (after.st_dev, after.st_ino, after.st_mtime_ns, after.st_ctime_ns):
+                with _month_names_lock:
+                    if len(_month_names_cache) >= 256:
+                        _month_names_cache.clear()
+                    _month_names_cache[checked_month] = stamp, names
+            return names
+    # Windows has no fd scandir; callers still check containment before listing.
     if not os.access(checked_month, os.R_OK | os.X_OK):
         raise PermissionError(errno.EACCES, "Month folder cannot be read or entered")
-    if (os.scandir in os.supports_fd and hasattr(os, "O_DIRECTORY")
-            and hasattr(os, "O_NOFOLLOW")):
-        fd = os.open(checked_month, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            with os.scandir(fd) as entries:
-                return [entry.name for entry in entries]
-        finally:
-            os.close(fd)
-    # Windows has no fd scandir; callers still check containment before listing.
     return [path.name for path in checked_month.iterdir()]
 
 
@@ -1228,7 +1263,7 @@ def _saved_month_counts(conn, names):
     return {row[0]: dict(zip(counts, row[1:], strict=True)) for row in conn.execute(query, params)}
 
 
-def _moved_saved_items(conn, annotations, removed, counted, originals, current):
+def _moved_saved_items(conn, annotations, removed, counted, originals, current, allocations):
     """Warn only for unapplied ordinary saved rows whose recordings moved.
 
     Match already-scanned recordings first. Healthy scans and deleted-folder
@@ -1262,8 +1297,7 @@ def _moved_saved_items(conn, annotations, removed, counted, originals, current):
                         continue
                 elif key_now in removed:
                     continue
-                # Originals were captured before the list's year allocation.
-                matches[key_now] = {**trip, **(_year_allocation(trip) if 'problem' not in trip else {})}
+                matches[key_now] = trip
             if matches:
                 candidates.append((month, key, label, dict(rows[key]), matches))
     if not candidates:
@@ -1276,6 +1310,11 @@ def _moved_saved_items(conn, annotations, removed, counted, originals, current):
     for month, key, label, saved, matches in candidates:
         if key in merge_keys:
             continue
+        for current_key, trip in matches.items():
+            if 'problem' not in trip:
+                if current_key not in allocations:
+                    allocations[current_key] = _year_allocation(trip)
+                matches[current_key] = {**trip, **allocations[current_key]}
         entry = moved.setdefault(month, {'annotations': 0, 'removals': 0, 'trips': {}, 'items': []})
         entry[label] += 1
         entry['trips'].update(matches)
@@ -1302,7 +1341,12 @@ def _moved_saved_items(conn, annotations, removed, counted, originals, current):
 def _month_choices(conn, root):
     """Resolve month identities without listing any month's trip files."""
     try:
-        months = [p for p in DATA_ROOT.iterdir() if trip_merges.YM_RE.fullmatch(p.name)]
+        if trip_merges.SAFE_PATH_OPEN and os.listdir in os.supports_fd:
+            with trip_merges.checked_directory(root, root, listing=True) as fd:
+                names = os.listdir(fd)
+        else:
+            names = os.listdir(root)
+        months = [DATA_ROOT / name for name in names if trip_merges.YM_RE.fullmatch(name)]
     except OSError:
         months = []
     groups, problems, counted = {}, [], {}
@@ -1377,7 +1421,8 @@ def _require_counted_month_address():
     return redirect(target)
 
 
-def _load_trips(conn, include_removed=False, refresh_merges=True, trip_key=None, check_moved_saved=True):
+def _load_trips(conn, include_removed=False, refresh_merges=True, trip_key=None, check_moved_saved=True,
+                full_fallback=None):
     """Scan DATA_ROOT for trips and join annotations.
 
     Returns (trips, unreadable). trips is sorted by its date anchor descending,
@@ -1456,9 +1501,9 @@ def _load_trips(conn, include_removed=False, refresh_merges=True, trip_key=None,
             if not _month_mode_writable(month_stat):
                 refuse_month(month.name, 'unwritable', uploads_refused=True)
             for name in names:
-                path = Path(name)
-                if path.suffix in (".json", ".gpx"):
-                    json_paths.append(month / path.with_suffix(".json").name)
+                stem, _, suffix = name.rpartition(".")
+                if stem and suffix in ("json", "gpx"):
+                    json_paths.append(month / (stem + ".json"))
         json_paths = list(dict.fromkeys(json_paths))
         with _summary_cache_lock:
             live = set(json_paths)
@@ -1473,8 +1518,9 @@ def _load_trips(conn, include_removed=False, refresh_merges=True, trip_key=None,
                                not (DATA_ROOT / month).is_dir() for month in part_months):
             # Only unusual merge addresses need the full counted-name evidence.
             # Use exactly the list/undo classifier, retaining only this merge.
-            loaded = _load_trips(conn, include_removed=include_removed, refresh_merges=refresh_merges,
-                                 check_moved_saved=False)
+            loaded = (full_fallback() if full_fallback is not None else
+                      _load_trips(conn, include_removed=include_removed, refresh_merges=refresh_merges,
+                                  check_moved_saved=False))
             return tuple([t for t in entries if t['trip_key'] == trip_key] for entries in loaded)
         # Keep the lexical identity even for escaping/unreadable sources so
         # the trip can be reported. Never construct paths from invalid keys.
@@ -1573,8 +1619,10 @@ def _load_trips(conn, include_removed=False, refresh_merges=True, trip_key=None,
     # unreadable trip may fall between" guard. That is intended: removing
     # it is how the admin clears that warning.
     removed = trip_log.removals(conn)
+    allocations = {}
     if only_merge_key is None and check_moved_saved:
-        unreadable += _moved_saved_items(conn, annotations, removed, counted, originals, trips + unreadable)
+        unreadable += _moved_saved_items(conn, annotations, removed, counted, originals, trips + unreadable,
+                                        allocations)
     if include_removed:
         trips = [{**t, "removal": removed[t["trip_key"]]} if t["trip_key"] in removed else t
                  for t in trips]
@@ -1583,7 +1631,8 @@ def _load_trips(conn, include_removed=False, refresh_merges=True, trip_key=None,
     else:
         trips = [t for t in trips if t["trip_key"] not in removed]
         unreadable = [t for t in unreadable if t["trip_key"] not in removed]
-    trips = [{**t, **_year_allocation(t)} for t in trips]
+    trips = [{**t, **(allocations[t["trip_key"]] if t["trip_key"] in allocations else _year_allocation(t))}
+             for t in trips]
     trips.sort(key=lambda t: _trip_date_anchor(t) or "", reverse=True)
     unreadable.sort(key=lambda t: t["trip_key"])
     return trips, unreadable
@@ -4537,6 +4586,28 @@ def index():
     )
 
 
+def _trip_page_snapshot(conn, refresh, address, year):
+    full = None
+
+    def load_chronology():
+        nonlocal full
+        if full is None:
+            full = _load_trips(conn, include_removed=True, refresh_merges=refresh,
+                               check_moved_saved=False)
+        return full
+
+    targeted = _load_trips(conn, include_removed=True, refresh_merges=refresh,
+                           trip_key=address, full_fallback=load_chronology)
+    key = trip_merges.canonical_key(conn, address)
+    removed = trip_log.removal(conn, key)
+    if key == address:
+        trip = next((t for t in targeted[0] if t["trip_key"] == key and not t.get("removal")), None)
+        if trip is not None and (trip_merges._known_device(trip.get("device_id")) or
+                                 year is None or year in _mileage_years(trip)):
+            load_chronology()
+    return key, removed, targeted, full
+
+
 @app.route("/trip/<ym>/<trip_id>")
 def trip_view(ym, trip_id):
     year = selected_year()
@@ -4546,14 +4617,12 @@ def trip_view(ym, trip_id):
         "If it is in the log, the trip list and exports flag it. "
         "Replace the link with the real file or folder to show the trip again."
     ) if g.role == "admin" else TRIP_NOT_FOUND)
-    key = f"{ym}/{trip_id}"
-    # Resolve the requested recording/alias and read only its own sources.
-    # Removed trips and redirects need no full chronology. Live pages use it
-    # for navigation, and known-device pages also use it for merge suggestions.
-    with _trip_read(include_removed=True, trip_key=key) as (conn, trips, unreadable):
-        key = trip_merges.canonical_key(conn, key)
-        removed = trip_log.removal(conn, key)
-    trips, unreadable, removed_trips, removed_unreadable = split_removed(trips, unreadable)
+    address = f"{ym}/{trip_id}"
+    # A merged address may need the chronology just to resolve its own parts.
+    # Reuse that result for navigation and suggestions in the same snapshot.
+    with _trip_snapshot(lambda conn, refresh: _trip_page_snapshot(conn, refresh, address, year)) as (_, loaded):
+        key, removed, targeted, full = loaded
+    trips, unreadable, removed_trips, removed_unreadable = split_removed(*targeted)
     t = next((t for t in trips if t["trip_key"] == key or key in t.get("parts", [])), None)
     if t is None and g.role == "admin" and removed is not None:
         t = next((t for t in removed_trips + removed_unreadable if t["trip_key"] == key), None)
@@ -4573,23 +4642,18 @@ def trip_view(ym, trip_id):
             "miles can't be counted. The trip list and exports flag it. To "
             "rebuild it from the GPX, see DEPLOY_DEBIAN.md → Troubleshooting."
         ))
-    if t["trip_key"] != f"{ym}/{trip_id}":
+    if t["trip_key"] != address:
         return redirect(url_for("trip_view", ym=t["ym"], trip_id=t["id"], year=year or ""))
-    if not t.get("removal") and trip_merges._known_device(t.get("device_id")):
-        # A concurrent edit can remove or split the trip between snapshots.
-        # Retry the full snapshot once, then fail closed if it still disagrees
-        # with the targeted lookup. A self-redirect could loop indefinitely.
-        for _ in range(2):
-            trips, unreadable, removed_trips, _ = split_removed(*load_trips(include_removed=True))
-            current = next((trip for trip in trips if trip["trip_key"] == t["trip_key"]), None)
-            if current is not None:
-                break
-        if current is None:
-            app.logger.warning("Trip missing from full log after retry: %s", t["trip_key"])
-            abort(404, description="This trip is no longer available. Return to the trip list and reopen it.")
-        t = current
-    elif not t.get("removal"):
-        trips, unreadable, removed_trips, _ = split_removed(*load_trips(include_removed=True))
+    if full is not None and not t.get("removal"):
+        trips, unreadable, removed_trips, _ = split_removed(*full)
+        if trip_merges._known_device(t.get("device_id")):
+            current = next((trip for trip in trips if trip["trip_key"] == key), None)
+            if current is None:
+                app.logger.warning("Trip missing from full log: %s", key)
+                abort(404, description="This trip is no longer available. Return to the trip list and reopen it.")
+            t = current
+    elif full is None:
+        trips, unreadable, removed_trips = [], [], []
     with closing(sqlite3.connect(DB_PATH, timeout=30)) as conn:
         conn.row_factory = sqlite3.Row
         last_edited = _last_edited(conn, t)
@@ -4663,9 +4727,28 @@ def trip_gpx(ym, trip_id):
         except (OSError, ValueError):
             abort(404, description="Merged track unavailable.")
         return send_file(io.BytesIO(raw), mimetype="application/gpx+xml", download_name=t["id"] + ".gpx")
-    if not gpx_path.exists():
+    if not trip_merges.SAFE_PATH_OPEN:
+        if not gpx_path.exists():
+            abort(404)
+        return send_file(gpx_path, mimetype="application/gpx+xml")
+    try:
+        source = trip_merges.open_checked_file(DATA_ROOT.resolve(), gpx_path)
+    except (OSError, ValueError):
         abort(404)
-    return send_file(gpx_path, mimetype="application/gpx+xml")
+    try:
+        metadata = os.fstat(source.fileno())
+        # Preserve send_file's path-based ETag, Last-Modified and range support
+        # while streaming the already-open file through the WSGI file wrapper.
+        etag = f"{metadata.st_mtime}-{metadata.st_size}-{adler32(os.fsencode(gpx_path))}"
+        response = send_file(source, mimetype="application/gpx+xml", download_name=gpx_path.name,
+                             last_modified=metadata.st_mtime, conditional=False, etag=etag,
+                             max_age=app.get_send_file_max_age(str(gpx_path)))
+        response.content_length = metadata.st_size
+        return response.make_conditional(request.environ, accept_ranges=True,
+                                         complete_length=metadata.st_size)
+    except BaseException:
+        source.close()
+        raise
 
 
 @app.route("/trip/<ym>/<trip_id>/annotate", methods=["POST"])
@@ -4983,7 +5066,7 @@ def track_endpoints(trip):
     parser.EndElementHandler = lambda name: stack.pop()
     parser.StartDoctypeDeclHandler = reject_doctype
     try:
-        with path.open("rb") as source:
+        with trip_merges.open_checked_file(DATA_ROOT.resolve(), path) as source:
             parser.ParseFile(source)
     except (OSError, expat.ExpatError, ValueError, KeyError):
         return {}

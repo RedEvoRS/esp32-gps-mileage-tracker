@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from xml.parsers import expat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,6 +23,8 @@ _SOURCE_UID = getattr(os, 'geteuid', lambda: None)()
 _SOURCE_GROUPS = frozenset([getattr(os, 'getegid', lambda: None)(),
                            *getattr(os, 'getgroups', lambda: [])()])
 DAMAGED_MERGE_PROBLEM = "A merge part is missing or unreadable."
+SAFE_PATH_OPEN = (os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW")
+                  and hasattr(os, "O_DIRECTORY"))
 
 
 class MergeRefreshNeeded(Exception):
@@ -105,6 +108,36 @@ def source_file_pairs(data_root, keys):
         yield tuple(checked_path(root, data_root / (key + suffix)) for suffix in (".gpx", ".json"))
 
 
+@contextmanager
+def checked_directory(root, path, *, listing=False):
+    """Open a resolved directory, rejecting links introduced after resolution."""
+    parts = path.relative_to(root).parts
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    # Traversal needs search permission only, including for an archive
+    # directory that has no read permission but contains a readable month.
+    traverse = flags | getattr(os, "O_PATH", 0)
+    fd = os.open(root, flags if listing and not parts else traverse)
+    try:
+        for index, part in enumerate(parts, 1):
+            child = os.open(part, flags if listing and index == len(parts) else traverse, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def open_checked_file(root, path, mode="rb", *, encoding=None):
+    """Open an already resolved file without following replacement links."""
+    if not SAFE_PATH_OPEN:
+        return open(path, mode, encoding=encoding)
+    with checked_directory(root, path.parent) as parent:
+        def opener(_name, flags):
+            return os.open(path.name, flags | os.O_NOFOLLOW, dir_fd=parent)
+
+        return open(path, mode, encoding=encoding, opener=opener)
+
+
 def source_paths(data_root, keys):
     for gpx, _ in source_file_pairs(data_root, keys):
         yield gpx
@@ -166,8 +199,10 @@ def same_sources(fresh, stored):
 
 
 def parsed_parts(data_root, keys):
+    root = data_root.resolve()
     for path in source_paths(data_root, keys):
-        raw = path.read_bytes()
+        with open_checked_file(root, path) as source:
+            raw = source.read()
         # Reject DTDs before ElementTree can expand entities. Ingest only writes
         # valid GPX, but older files or damaged storage must fail closed here.
         def reject_doctype(*args):

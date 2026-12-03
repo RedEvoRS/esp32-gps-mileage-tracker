@@ -21,3 +21,31 @@ groups:
         annotations:
           summary: "Tracker {{ $labels.device_id }} has not contacted the server"
           description: "The age is at least the monitor's configured MONITOR_STALE_DAYS threshold."
+      - alert: TrackerScrapeFailed
+        expr: up{job="mileage-tracker"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus cannot scrape the tracker monitor at {{ $labels.instance }}"
+          description: "Check the monitor, the network path and the scrape bearer token."
+      - alert: TrackerMonitorDatabaseReadTrouble
+        expr: >-
+          increase(mileage_tracker_db_read_errors_total{job="mileage-tracker"}[5m]) > 0
+          or (time() - mileage_tracker_last_successful_read_timestamp_seconds{job="mileage-tracker"} > 300)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tracker monitor database reads need attention at {{ $labels.instance }}"
+          description: "Database read errors kept recurring for ten minutes, or the monitor has not published a successful read for fifteen minutes (about ten minutes after starting if it never completes a first read)."
+      - alert: TrackerConditionUnknown
+        expr: >-
+          mileage_tracker_condition_state{job="mileage-tracker",state="unknown"} == 1
+          and on(device_id) mileage_tracker_last_contact_age_seconds{job="mileage-tracker"} < 86400
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tracker {{ $labels.device_id }} condition E{{ $labels.code }} is still unknown"
+          description: "The tracker contacted the server within 24 hours, but this condition has no current evidence: check for missing condition evidence or diagnostics uploads that stopped while trip uploads continue."

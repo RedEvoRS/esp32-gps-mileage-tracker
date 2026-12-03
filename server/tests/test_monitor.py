@@ -143,6 +143,33 @@ class PrometheusEndpointTests(unittest.TestCase):
             fault_rule)
         self.assertNotIn("mileage_tracker_alert_decisions", fault_rule)
 
+    def test_starter_alerts_cover_monitor_health_and_unknown_conditions(self):
+        rules = (SERVER / "grafana/alert-rules.yml").read_text(encoding="utf-8")
+        scrape = (SERVER / "grafana/prometheus-scrape.yml").read_text(encoding="utf-8")
+        self.assertIn("job_name: mileage-tracker", scrape)
+        expected = {
+            "TrackerScrapeFailed": ('up{job="mileage-tracker"} == 0', 'for: 2m'),
+            "TrackerMonitorDatabaseReadTrouble": (
+                'increase(mileage_tracker_db_read_errors_total{job="mileage-tracker"}[5m]) > 0',
+                'or (time() - mileage_tracker_last_successful_read_timestamp_seconds{job="mileage-tracker"} > 300)',
+                'for: 10m',
+            ),
+            "TrackerConditionUnknown": (
+                'mileage_tracker_condition_state{job="mileage-tracker",state="unknown"} == 1',
+                # A parked, powered-off tracker makes every condition unknown
+                # after 24 h; only alert while it is still in contact.
+                'and on(device_id) mileage_tracker_last_contact_age_seconds{job="mileage-tracker"} < 86400',
+                'for: 15m',
+            ),
+        }
+        for alert, fragments in expected.items():
+            with self.subTest(alert=alert):
+                marker = f"      - alert: {alert}\n"
+                self.assertIn(marker, rules)
+                rule = rules.split(marker, 1)[1].split("      - alert:", 1)[0]
+                for fragment in fragments:
+                    self.assertIn(fragment, rule)
+
     def test_http_requires_bearer_token_and_serves_prometheus_text(self):
         token = "m" * 32
         server = monitor.prometheus.make_server(self.snapshot, token, "127.0.0.1", 0)

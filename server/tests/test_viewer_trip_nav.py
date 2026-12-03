@@ -1,6 +1,8 @@
 """Trip navigation follows the list's openable rows and local-year selection."""
 
+import os
 import re
+import unittest
 from unittest.mock import patch
 
 from test_viewer_years import YearTestBase
@@ -69,9 +71,9 @@ class TripNavigationTests(YearTestBase):
         middle = self.add_trip("middle", "2026-03-02T12:00:00Z")
         new = self.add_trip("new", "2026-03-03T12:00:00Z")
         for client in (self.admin, self.editor):
-            with patch.object(self.viewer, "load_trips", wraps=self.viewer.load_trips) as load:
+            with patch.object(self.viewer, "_month_choices", wraps=self.viewer._month_choices) as load:
                 self.assert_neighbours(middle, old, new, client=client)
-                load.assert_called_once_with(include_removed=True)
+                self.assertEqual(load.call_count, 1)
             self.assert_neighbours(new, middle, client=client)
             self.assert_neighbours(old, newer=middle, client=client)
 
@@ -94,7 +96,7 @@ class TripNavigationTests(YearTestBase):
         self.assertEqual(self.post(f"/trip/{removed}/remove", reason="Duplicate").status_code, 302)
         self.assert_neighbours(new, old)
         self.assert_neighbours(old, newer=new)
-        with patch.object(self.viewer, "load_trips", wraps=self.viewer.load_trips) as load:
+        with patch.object(self.viewer, "_month_choices", wraps=self.viewer._month_choices) as load:
             response = self.admin.get(f"/trip/{removed}")
             self.assertEqual(response.status_code, 200)
             self.assertNotIn('<nav class="trip-nav"', response.get_data(as_text=True))
@@ -102,11 +104,13 @@ class TripNavigationTests(YearTestBase):
 
     def test_unknown_device_and_single_trip_load_once(self):
         old = self.add_trip("old", "2026-03-01T12:00:00Z", device="unknown")
-        with patch.object(self.viewer, "load_trips", wraps=self.viewer.load_trips) as load:
+        with patch.object(self.viewer, "_month_choices", wraps=self.viewer._month_choices) as load:
             self.assert_neighbours(old)
-            load.assert_called_once_with(include_removed=True)
+            self.assertEqual(load.call_count, 1)
         new = self.add_trip("new", "2026-03-03T12:00:00Z")
         self.assert_neighbours(old, newer=new)
+        with patch.object(self.viewer, "_month_choices", side_effect=AssertionError("full scan")):
+            self.assert_neighbours(old, query="?year=2025")
 
     def test_merged_parts_redirect_and_inside_merge_row_remains_openable(self):
         first = self.add_trip("first", "2026-03-01T12:00:00Z")
@@ -122,18 +126,24 @@ class TripNavigationTests(YearTestBase):
         self.assertIn("Inside a merged trip", page)
         self.assert_neighbours(late, merged, after, query="?year=2026")
         self.assert_neighbours(merged, newer=late, query="?year=2026")
-        with patch.object(self.viewer, "load_trips", wraps=self.viewer.load_trips) as load:
+        with patch.object(self.viewer, "_month_choices", wraps=self.viewer._month_choices) as load:
             response = self.admin.get(f"/trip/{first}?year=2026")
             self.assertEqual(response.status_code, 302)
             self.assertTrue(response.headers["Location"].endswith(f"/trip/{merged}?year=2026"))
             load.assert_not_called()
 
-    def test_known_device_snapshot_retry_remains_bounded(self):
-        key = self.add_trip("sample", "2026-03-01T12:00:00Z")
-        snapshot = self.viewer.load_trips(include_removed=True)
-        with patch.object(self.viewer, "load_trips", side_effect=[([], []), snapshot]) as load:
-            self.assert_neighbours(key)
-            self.assertEqual(load.call_count, 2)
-        with patch.object(self.viewer, "load_trips", return_value=([], [])) as load:
-            self.assertEqual(self.admin.get(f"/trip/{key}").status_code, 404)
-            self.assertEqual(load.call_count, 2)
+    @unittest.skipUnless(os.name == "posix", "requires directory symlinks")
+    def test_merged_trip_with_linked_month_reuses_full_load(self):
+        first = self.add_trip("first", "2026-03-01T12:00:00Z")
+        last = self.add_trip("last", "2026-03-01T12:03:00Z")
+        response = self.post(f"/trip/{first}/merge", next_trip=last)
+        merged = response.headers["Location"].split("/trip/")[1].split("?")[0]
+        after = self.add_trip("after", "2026-04-01T12:00:00Z")
+        month = self.data / "2026-03"
+        archived = self.data / "archive" / month.name
+        archived.parent.mkdir()
+        month.rename(archived)
+        month.symlink_to(archived, target_is_directory=True)
+        with patch.object(self.viewer, "_month_trip_names", wraps=self.viewer._month_trip_names) as listing:
+            self.assert_neighbours(merged, newer=after)
+        self.assertEqual(listing.call_count, 2)  # Each counted month visited once.

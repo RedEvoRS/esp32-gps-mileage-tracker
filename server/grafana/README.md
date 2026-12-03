@@ -25,7 +25,10 @@ test, run `python live-test/live_test.py` (see [`live-test/`](live-test/README.m
 - Import `tracker-health.json` in Grafana and select the Prometheus data
   source that contains the `mileage-tracker` scrape job.
 - `alert-rules.yml` contains Prometheus alert-rule examples and the same
-  PromQL expressions can be used in Grafana-managed rules.
+  PromQL expressions can be used in Grafana-managed rules. The starter rules
+  cover active error/critical conditions, no contact, scrape failures, monitor
+  database read trouble and conditions that stay unknown. Keep the
+  `mileage-tracker` job name or update the selectors to match your scrape job.
 - Import `loki-panel.json` in Grafana after adding your Loki data source.
   `loki-alerts.md` uses condition changes independently of ntfy (the optional
   notification service) for fault alerts, plus a separate ntfy-delivered example.

@@ -2468,7 +2468,18 @@ are in [`grafana/alert-rules.yml`](server/grafana/alert-rules.yml); the
 error/critical rule reads `mileage_tracker_condition_state` and works with
 `NOTIFY_ENABLED=false`. `mileage_tracker_alert_decisions` is ntfy delivery
 state, so it can remain zero when ntfy is off. The no-contact rule uses the
-configured `MONITOR_STALE_DAYS` threshold. The HTTP thread serves the monitor's
+configured `MONITOR_STALE_DAYS` threshold. The scrape rule fires after two
+minutes of failed scrapes for the `mileage-tracker` job. The database rule
+warns when read errors keep recurring for ten minutes, or when no successful
+read has been published for fifteen minutes. A monitor that never completes
+its first read fires it about ten minutes after starting. A single "database
+locked" error doesn't fire it.
+Every condition becomes unknown once the latest diagnostics snapshot is more
+than 24 hours old, which is normal while the car is parked and the tracker is
+off. So the unknown-condition rule fires only while the tracker has contacted
+the server in the past 24 hours, after 15 minutes. It points at missing
+condition evidence or diagnostics uploads that stopped while trip uploads
+continue. The HTTP thread serves the monitor's
 latest published snapshot and does not query SQLite during scrapes.
 
 To stop exposing metrics, set `METRICS_ENABLED=false` and reapply the monitor
