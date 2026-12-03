@@ -150,12 +150,15 @@ class PrometheusEndpointTests(unittest.TestCase):
         expected = {
             "TrackerScrapeFailed": ('up{job="mileage-tracker"} == 0', 'for: 2m'),
             "TrackerMonitorDatabaseReadTrouble": (
-                'increase(mileage_tracker_db_read_errors_total{job="mileage-tracker"}[10m]) > 0',
+                'increase(mileage_tracker_db_read_errors_total{job="mileage-tracker"}[5m]) > 0',
                 'or (time() - mileage_tracker_last_successful_read_timestamp_seconds{job="mileage-tracker"} > 300)',
-                'for: 2m',
+                'for: 10m',
             ),
             "TrackerConditionUnknown": (
                 'mileage_tracker_condition_state{job="mileage-tracker",state="unknown"} == 1',
+                # A parked, powered-off tracker makes every condition unknown
+                # after 24 h; only alert while it is still in contact.
+                'and on(device_id) mileage_tracker_last_contact_age_seconds{job="mileage-tracker"} < 86400',
                 'for: 15m',
             ),
         }

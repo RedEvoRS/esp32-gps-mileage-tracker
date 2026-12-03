@@ -89,6 +89,9 @@ class ViewerHardeningTests(unittest.TestCase):
         root = self.viewer.DATA_ROOT.resolve()
         month = root / "2026-01"
         self.symlink(root / "alias", month, directory=True)
+        # The nested folder exists, so a path-based listing would follow the
+        # link and succeed; only the descriptor walk refuses the linked parent.
+        (month / "nested").mkdir()
         self.assertIn("drive.json", self.viewer._month_trip_names(month))
         with self.assertRaises(OSError) as raised:
             self.viewer._month_trip_names(root / "alias" / "nested")
@@ -107,6 +110,76 @@ class ViewerHardeningTests(unittest.TestCase):
         with self.assertRaises(OSError) as raised:
             merges.open_checked_file(root, link)
         self.assertEqual(raised.exception.errno, errno.ELOOP)
+
+    def test_readers_refuse_a_file_swapped_for_a_link_after_the_check(self):
+        """Each reader opens its checked file through the descriptor walk (#730).
+
+        The swap happens just before the safe open, after the reader resolved and
+        checked the path. A reader that went back to opening by path would never
+        trigger the swap, read the real file and fail here.
+        """
+        merges = self.viewer.trip_merges
+        if not merges.SAFE_PATH_OPEN:
+            self.skipTest("requires descriptor-relative file access")
+        root = self.viewer.DATA_ROOT.resolve()
+        summary, gpx = root / "2026-01/drive.json", root / "2026-01/drive.gpx"
+
+        def track(*points):
+            return "<gpx><trk><trkseg>" + "".join(
+                f'<trkpt lat="{lat}" lon="{lon}"/>' for lat, lon in points) + "</trkseg></trk></gpx>"
+
+        gpx.write_text(track((1, 2), (3, 4)), encoding="utf-8")
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir()
+        (outside / "drive.json").write_text(json.dumps({"start_time": "2026-01-02T12:00:00Z",
+                                                        "distance_miles": 999}), encoding="utf-8")
+        outside_track = track((50, 60), (51, 61))
+        (outside / "drive.gpx").write_text(outside_track, encoding="utf-8")
+        originals = {path: path.read_bytes() for path in (summary, gpx)}
+        safe_open = merges.open_checked_file
+        swapped = []
+
+        def swapping_open(open_root, path, *args, **kwargs):
+            # Swap only the reader's own target; other files open normally.
+            if path == target:
+                path.unlink()
+                self.symlink(path, outside / path.name)
+                swapped.append(path)
+            return safe_open(open_root, path, *args, **kwargs)
+
+        def restore():
+            for path, raw in originals.items():
+                path.unlink(missing_ok=True)
+                path.write_bytes(raw)
+
+        trip = {"ym": "2026-01", "id": "drive"}
+        # Unswapped, every reader sees the real files.
+        self.assertEqual(self.viewer.read_summary(summary)[0]["distance_miles"], 1)
+        self.assertEqual(self.viewer.track_endpoints(trip)["end_latitude"], 3.0)
+        self.assertEqual(len(list(merges.parsed_parts(self.viewer.DATA_ROOT, ["2026-01/drive"]))), 1)
+        self.signed_in("admin")
+        with self.client.get("/gpx/2026-01/drive") as response:
+            self.assertEqual(response.data, originals[gpx])
+
+        def gpx_route():
+            with self.client.get("/gpx/2026-01/drive") as response:
+                self.assertEqual(response.status_code, 404)
+                self.assertNotIn(outside_track.encode(), response.data)
+
+        checks = (
+            ("read_summary", summary, lambda: self.assertEqual(self.viewer.read_summary(summary),
+                                                               (None, "the file could not be read"))),
+            ("track_endpoints", gpx, lambda: self.assertEqual(self.viewer.track_endpoints(trip), {})),
+            ("parsed_parts", gpx, lambda: self.assertRaises(
+                OSError, list, merges.parsed_parts(self.viewer.DATA_ROOT, ["2026-01/drive"]))),
+            ("/gpx", gpx, gpx_route),
+        )
+        for name, target, check in checks:
+            swapped.clear()
+            with self.subTest(reader=name), patch.object(merges, "open_checked_file", side_effect=swapping_open):
+                check()
+                self.assertEqual(swapped, [target])
+            restore()
 
     def test_raw_gpx_keeps_cache_headers_and_byte_ranges(self):
         self.signed_in("admin")

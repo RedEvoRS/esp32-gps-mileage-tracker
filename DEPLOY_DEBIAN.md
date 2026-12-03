@@ -2470,11 +2470,15 @@ error/critical rule reads `mileage_tracker_condition_state` and works with
 state, so it can remain zero when ntfy is off. The no-contact rule uses the
 configured `MONITOR_STALE_DAYS` threshold. The scrape rule fires after two
 minutes of failed scrapes for the `mileage-tracker` job. The database rule
-warns when the read-error counter has risen in the past ten minutes or the
-last successful read is over five minutes old, including a monitor that has
-yet to complete its first read. That rule waits two minutes before firing.
-The unknown-condition rule waits 15 minutes. Check for missing evidence or
-a snapshot older than 24 hours. The HTTP thread serves the monitor's
+warns when read errors keep recurring for ten minutes, or when no successful
+read has been published for fifteen minutes, including a monitor that has yet
+to complete its first read. A single "database locked" error doesn't fire it.
+Every condition becomes unknown once the latest diagnostics snapshot is more
+than 24 hours old, which is normal while the car is parked and the tracker is
+off. So the unknown-condition rule fires only while the tracker has contacted
+the server in the past 24 hours, after 15 minutes. It points at missing
+condition evidence or diagnostics uploads that stopped while trip uploads
+continue. The HTTP thread serves the monitor's
 latest published snapshot and does not query SQLite during scrapes.
 
 To stop exposing metrics, set `METRICS_ENABLED=false` and reapply the monitor

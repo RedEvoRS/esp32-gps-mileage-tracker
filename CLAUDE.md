@@ -528,7 +528,8 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   A summary or GPX linking outside `./data` makes the trip unreadable
   (a merely missing GPX still counts). On Linux, the viewer opens resolved
   trip paths component by component without following replacement links.
-  Directory stamps cache entry names. Each scan rechecks trip paths and
+  Directory stamps cache entry names, only for folders unchanged for 3 s
+  before the listing. Each scan rechecks trip paths and
   aliases. Trip pages share one log load for navigation and merge suggestions.
   Only first-level `YYYY-MM` folders hold
   trips; other folders are ignored. A month folder link that leads outside

@@ -4,6 +4,8 @@ import json
 import os
 import sqlite3
 import threading
+import time
+import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -43,13 +45,58 @@ class SummaryCacheTests(unittest.TestCase):
         if not self.viewer.trip_merges.SAFE_PATH_OPEN:
             self.skipTest("requires descriptor-relative directory listing")
         month = self.path.parent.resolve()
-        names = self.viewer._month_trip_names(month)
-        self.assertIs(self.viewer._month_trip_names(month), names)
-        new = month / "other.json"
-        new.write_bytes(self.path.read_bytes())
-        self.assertEqual({trip["id"] for trip in self.viewer.load_trips()[0]}, {"drive", "other"})
-        new.unlink()
-        self.assertEqual({trip["id"] for trip in self.viewer.load_trips()[0]}, {"drive"})
+        # The folder was just written; list it as if it had settled long ago.
+        later = lambda: time.time_ns() + 60_000_000_000  # noqa: E731
+        with patch.object(self.viewer, "_month_names_clock", later):
+            names = self.viewer._month_trip_names(month)
+            self.assertIs(self.viewer._month_trip_names(month), names)
+            new = month / "other.json"
+            new.write_bytes(self.path.read_bytes())
+            self.assertEqual({trip["id"] for trip in self.viewer.load_trips()[0]}, {"drive", "other"})
+            new.unlink()
+            self.assertEqual({trip["id"] for trip in self.viewer.load_trips()[0]}, {"drive"})
+
+    def test_month_name_cache_relists_a_folder_changed_within_the_settle_window(self):
+        """A trip published in the same timestamp tick as a listing still appears.
+
+        Without multigrain timestamps (Linux before 6.13) a folder's mtime and
+        ctime move only once per clock tick, so a listing and a later publish can
+        share one stamp. The fake fstat freezes the stamp to model that.
+        """
+        if not self.viewer.trip_merges.SAFE_PATH_OPEN:
+            self.skipTest("requires descriptor-relative directory listing")
+        real_os = os
+        new = self.path.with_name("other.json")
+
+        def publish_in_same_tick(listed_seconds_after_change):
+            frozen = {}
+
+            class SameTickOs(types.ModuleType):
+                def __getattr__(self, name):
+                    return getattr(real_os, name)
+
+                @staticmethod
+                def fstat(fd):
+                    metadata = real_os.fstat(fd)
+                    return frozen.setdefault((metadata.st_dev, metadata.st_ino), metadata)
+
+            folder = real_os.stat(self.path.parent)
+            changed = max(folder.st_mtime_ns, folder.st_ctime_ns)
+            clock = lambda: changed + listed_seconds_after_change * 1_000_000_000  # noqa: E731
+            self.viewer._month_names_cache.clear()
+            with patch.object(self.viewer, "os", SameTickOs("os")), \
+                    patch.object(self.viewer, "_month_names_clock", clock):
+                self.assertEqual({trip["id"] for trip in self.viewer.load_trips()[0]}, {"drive"})
+                new.write_bytes(self.path.read_bytes())
+                ids = {trip["id"] for trip in self.viewer.load_trips()[0]}
+            new.unlink()
+            return ids
+
+        # Listed 1 s after the folder's last change: not cached, so the trip shows.
+        self.assertEqual(publish_in_same_tick(1), {"drive", "other"})
+        # Control: had that listing counted as settled, the frozen stamp would
+        # have served the old names. This is what the settle window prevents.
+        self.assertEqual(publish_in_same_tick(10), {"drive"})
 
     def test_same_size_in_place_edit_uses_nanosecond_mtime(self):
         self.viewer.load_trips()

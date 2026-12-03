@@ -58,6 +58,7 @@ import re
 import secrets
 import sqlite3
 import sys
+import time
 import json
 import math
 import unicodedata
@@ -943,10 +944,17 @@ def _month_mode_writable(metadata):
 
 _month_names_cache = {}
 _month_names_lock = Lock()
+# A folder's mtime/ctime only moves once per filesystem clock tick (milliseconds
+# on kernels without multigrain timestamps, 2 s on some filesystems), so a trip
+# published in the same tick as a listing can leave the stamp unchanged. Cache a
+# listing only when it started this long after the folder's last change; any
+# later change then gets a newer stamp. Busy folders are simply listed again.
+_MONTH_NAMES_SETTLE_NS = 3_000_000_000
+_month_names_clock = time.time_ns
 
 
 def _month_trip_names(checked_month):
-    """Reuse names only while the opened directory's entry stamp is unchanged."""
+    """Reuse names only while a settled directory's entry stamp is unchanged."""
     # Listing an empty directory can succeed without search permission. One
     # metadata-class check per counted month catches that case without a walk.
     # access() can also fail on a race or I/O error, not only permissions;
@@ -961,10 +969,12 @@ def _month_trip_names(checked_month):
                 cached = _month_names_cache.get(checked_month)
             if cached is not None and cached[0] == stamp:
                 return cached[1]
+            listed_at = _month_names_clock()
             with os.scandir(fd) as entries:
                 names = tuple(entry.name for entry in entries)
             after = os.fstat(fd)
-            if stamp == (after.st_dev, after.st_ino, after.st_mtime_ns, after.st_ctime_ns):
+            settled = listed_at - max(before.st_mtime_ns, before.st_ctime_ns) > _MONTH_NAMES_SETTLE_NS
+            if settled and stamp == (after.st_dev, after.st_ino, after.st_mtime_ns, after.st_ctime_ns):
                 with _month_names_lock:
                     if len(_month_names_cache) >= 256:
                         _month_names_cache.clear()
