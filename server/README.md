@@ -176,7 +176,8 @@ concerns handled by `mileage-viewer`, which reads these files independently.
     │   ├── requirements.txt   # Complete dependency lock with hashes
     │   ├── app.py             # GPX uploads + device-event endpoint (Flask)
     │   ├── diag_store.py      # Diagnostics transactions and ordered health
-    │   └── reset_high_water.py # Admin recovery for a device's snapshot high-water (see DIAGNOSTICS.md)
+    │   ├── reset_high_water.py # Admin recovery for a device's snapshot high-water (see DIAGNOSTICS.md)
+    │   └── retire_device.py   # Admin CLI to retire/unretire an old device ID (see DIAGNOSTICS.md)
     └── mileage-viewer/
         ├── Dockerfile
         ├── requirements.in
@@ -2022,10 +2023,10 @@ a letter/digit. Bodies are capped at 32 KiB even for chunked requests.
 
 To check that diagnostics work, look at **Device health** in the viewer after
 the tracker's first real upload; it lists the device and its latest snapshot.
-Don't test with a hand-made request. Any new `X-Device-Id` creates a device
-that cannot be removed later, and with the optional monitor on it would
-eventually raise a "no contact for seven days" alert for a tracker that doesn't
-exist. Using your real device ID is no safer: a made-up `status_sequence` would
+Don't test with a hand-made request. Any new `X-Device-Id` registers a device
+that with the optional monitor on would eventually raise a "no contact for
+seven days" alert unless retired with `retire_device.py` (see
+[Retiring an old device ID](../DIAGNOSTICS.md#retiring-an-old-device-id)). Using your real device ID is no safer: a made-up `status_sequence` would
 set that device's snapshot high-water and interfere with the one-time
 diagnostics enrollment (see [DIAGNOSTICS.md](../DIAGNOSTICS.md)).
 

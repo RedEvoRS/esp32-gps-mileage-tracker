@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
 
+from common.diagnostics import is_device_retired, read_retired_devices
 from common.retention import DEFAULT_DAYS, SETTINGS_PATH, valid_days
 
 
@@ -47,6 +48,12 @@ SCHEMA = (
     "device_id TEXT NOT NULL REFERENCES devices(device_id), code INTEGER NOT NULL, "
     "state TEXT NOT NULL CHECK(state IN ('active','clear','unknown')), episode_id TEXT, "
     "PRIMARY KEY(device_id, code))",
+)
+# Additive table (schema version stays 1), created on demand by retire_device.py.
+RETIRED_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS retired_devices ("
+    "device_id TEXT PRIMARY KEY REFERENCES devices(device_id), "
+    "retired_at TEXT NOT NULL, last_contact_at TEXT NOT NULL)"
 )
 
 
@@ -140,13 +147,17 @@ class DiagnosticsStore:
             "Diagnostics retention removed %s event row(s); more remain: %s", removed, more)
         return removed
 
-    def _connect(self):
+    def _checked_path(self):
         # Resolve lazily: an unusable diagnostics path must not stop GPX startup.
         root = self._resolved_path(self.data_root)
         directory = self._resolved_path(self.path.parent)
         path = self._resolved_path(self.path)
         if any(root not in candidate.parents for candidate in (directory, path)):
             raise ValueError("Diagnostics database path escapes data root")
+        return directory, path
+
+    def _connect(self):
+        directory, path = self._checked_path()
         directory.mkdir(parents=True, exist_ok=True)
         # Explicit creation mode also protects callers that import this store
         # independently of app.py's private umask. Existing files are tightened.
@@ -227,6 +238,72 @@ class DiagnosticsStore:
                        "WHERE device_id=?", (high_water, device_id))
             db.execute("UPDATE device_conditions SET state='unknown',episode_id=NULL WHERE device_id=?",
                        (device_id,))
+
+    def retire_device(self, device_id):
+        """Retire a known device ID at its current last_contact_at."""
+        _, path = self._checked_path()
+        if not path.exists():
+            raise ValueError(f"device does not exist: {device_id}")
+        with self._transaction() as db:
+            row = db.execute("SELECT last_contact_at FROM devices WHERE device_id=?",
+                             (device_id,)).fetchone()
+            if row is None:
+                raise ValueError(f"device does not exist: {device_id}")
+            last_contact_at = row[0]
+            is_device_retired(last_contact_at, last_contact_at)
+            db.execute(RETIRED_SCHEMA)
+            retired_at = datetime.now(timezone.utc).isoformat()
+            db.execute(
+                "INSERT INTO retired_devices(device_id, retired_at, last_contact_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(device_id) DO UPDATE SET retired_at=excluded.retired_at, "
+                "last_contact_at=excluded.last_contact_at",
+                (device_id, retired_at, last_contact_at))
+        return {"device_id": device_id, "retired_at": retired_at, "last_contact_at": last_contact_at}
+
+    def unretire_device(self, device_id):
+        """Remove a device ID's retirement record so it is monitored immediately."""
+        _, path = self._checked_path()
+        if not path.exists():
+            raise ValueError(f"device is not retired: {device_id}")
+        with self._transaction() as db:
+            exists = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='retired_devices'"
+            ).fetchone()
+            if not exists:
+                raise ValueError(f"device is not retired: {device_id}")
+            result = db.execute("DELETE FROM retired_devices WHERE device_id=?", (device_id,))
+            if result.rowcount == 0:
+                raise ValueError(f"device is not retired: {device_id}")
+
+    def list_retired_devices(self):
+        """List devices currently retired under the shared last_contact_at rule."""
+        _, path = self._checked_path()
+        if not path.exists():
+            return []
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+            db.execute("BEGIN")
+            has_schema = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'"
+            ).fetchone()
+            if not has_schema:
+                return []
+            versions = db.execute("SELECT singleton, version FROM schema_version").fetchall()
+            if [tuple(row) for row in versions] != [(1, SCHEMA_VERSION)]:
+                raise RuntimeError("unsupported diagnostics database schema version")
+            retired = read_retired_devices(db)
+            if not retired:
+                return []
+            result = []
+            for device_id, last_contact_at in db.execute(
+                    "SELECT device_id, last_contact_at FROM devices ORDER BY device_id"):
+                record = retired.get(device_id)
+                if record is not None and is_device_retired(last_contact_at, record):
+                    result.append({
+                        "device_id": device_id,
+                        "last_contact_at": last_contact_at,
+                        "retired_at": record["retired_at"],
+                    })
+            return result
 
     def accept(self, device_id, body):
         snapshot = body["checkin"]

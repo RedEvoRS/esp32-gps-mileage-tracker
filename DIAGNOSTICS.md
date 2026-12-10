@@ -438,6 +438,37 @@ delay database reads, alert checks and metrics refresh. Separate sink failure
 handling does not provide separate timing. Monitoring does not wake the tracker
 or replace its journal; the heartbeat uses an existing awake network opportunity.
 
+### Retiring an old device ID
+
+When you replace a board or change `DEVICE_ID`, retire the old ID so it stops
+appearing as an active tracker in **Device health** and stops triggering
+silence alerts (E7001) or active exports in the optional monitor. Its stored
+event history stays viewable and filterable in **Device health**.
+
+From the server folder, run:
+
+```sh
+docker compose exec mileage-ingest python /app/retire_device.py retire <device-id>
+docker compose exec mileage-ingest python /app/retire_device.py unretire <device-id>
+docker compose exec mileage-ingest python /app/retire_device.py list
+```
+
+Retiring records the device's current `last_contact_at` in an additive
+`retired_devices` table in `events.db` (schema version stays 1). A device counts
+as retired only while that row exists and `devices.last_contact_at` is no newer
+than the recorded value:
+
+- **Device health** moves retired devices out of the main list into a collapsed
+  **Retired devices** section showing the device name and last server contact.
+- **Optional monitor** sends no new alerts or reminders for a retired device,
+  quietly closes any open episodes for it (including E7001) without sending a
+  "resolved" notification, and stops reporting it as silent in Prometheus,
+  Graylog (GELF) and Loki.
+- **Automatic resume:** if a retired device ID later sends any trip or
+  diagnostics upload, its newer `last_contact_at` makes it active again
+  automatically. `unretire` returns a retired ID to active monitoring
+  immediately without waiting for new contact.
+
 ## Developer reference
 
 ### Terms used in this reference
@@ -2109,6 +2140,11 @@ Schema version 1 (all receipt timestamps are UTC ISO 8601 with `+00:00`):
   but omitted conditions unknown, even within one boot. Observed inactive codes
   become clear; active codes retain their supplied episode. Codes never seen in
   this table are unknown too. Historical events never change these states.
+- `retired_devices` (additive, created on demand by `retire_device.py`): primary
+  key `device_id`, `retired_at`, `last_contact_at`. Schema version stays 1;
+  readers treat an absent table as no retired devices. A device counts as
+  retired only while its row exists and `devices.last_contact_at` is no newer
+  than the recorded `last_contact_at`.
 
 Canonical content sorts object keys and uses compact ASCII JSON. Array order
 remains significant, so firmware must preserve list order when retrying the

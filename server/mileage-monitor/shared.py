@@ -9,7 +9,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from common.diagnostics import validate_device_id
+from common.diagnostics import is_device_retired, validate_device_id
 from settings_rules import host_valid
 
 
@@ -30,6 +30,16 @@ def retry_delay(attempts):
     return min(3600, 60 * 2 ** min(attempts - 1, 6))
 
 
+def device_retired(device):
+    """True while a device is retired under the shared contact-age rule."""
+    if "retired_contact_at" in device:
+        try:
+            return is_device_retired(device.get("last_contact_at"), device.get("retired_contact_at"))
+        except ValueError:
+            return False
+    return bool(device.get("retired"))
+
+
 def condition_states(devices, known, now, stale_seconds,
                      snapshot_max_age=SNAPSHOT_MAX_AGE_SECONDS):
     """Return {(device, code): (state, episode, contact)} from current evidence.
@@ -45,6 +55,8 @@ def condition_states(devices, known, now, stale_seconds,
         try:
             validate_device_id(name)
         except ValueError:
+            continue
+        if device_retired(device):
             continue
         persisted = device.get("conditions") or {}
         snapshot = device.get("snapshot")
