@@ -625,9 +625,9 @@ class DiagnosticsPackaging(unittest.TestCase):
             self.assertIn(expected, section)
         for forbidden in ("INGEST_AUTH_TOKEN", "viewer.env", "VIEWER_", "./.env"):
             self.assertNotIn(forbidden, section)
-        self.assertIn('"${BIND_ADDR:-0.0.0.0}:8093:8093"', section)
+        self.assertIn('"${BIND_ADDR:-0.0.0.0}:${MONITOR_PORT:-8093}:8093"', section)
         ntfy = compose.split("  ntfy:\n", 1)[1]
-        for expected in ('profiles: ["ntfy"]', '${BIND_ADDR:-0.0.0.0}:8092:80',
+        for expected in ('profiles: ["ntfy"]', '${BIND_ADDR:-0.0.0.0}:${NTFY_PORT:-8092}:80',
                          "ntfy-state:/var/lib/ntfy", "./ntfy/server.yml:/etc/ntfy/server.yml:ro"):
             self.assertIn(expected, ntfy)
         config = (SERVER / "ntfy/server.yml").read_text(encoding="utf-8")
