@@ -1664,15 +1664,18 @@ Things to know:
   If it stays dark, check the serial startup log or **Device health** to
   distinguish a slow or degraded start from an OLED communication fault
   (diagnostic code E6001).
-  It shows `Sats: N` for satellites **heard** (`Sats: --` until heard or when
-  stale), then `OK` or only active warning-and-above `E####` codes. The satellite
-  count and codes update while any status card is visible, without extending
-  its timer. After a trip, the status card still waits until parked.
+  It uses a two-column layout with a vertical divider: the left column shows
+  the board's `DEVICE_ID` (split onto two lines at the first `-` or `_`,
+  truncated with `...` if too wide to fit), and the right column shows
+  `Sats N` for satellites **heard** (`Sats --` until heard or when stale)
+  above `OK` or active warning-and-above `E####` codes. The satellite count
+  and codes update while any status card is visible, without extending its
+  timer. After a trip, the status card still waits until parked.
   The boot card does not repeat just because a trusted fix later confirms
   the board is parked. Routine status cards turn off when moving is detected;
   an unknown motion state does not turn them off. Codes are severity ordered and
-  deduplicated. Four fit in a two-by-two grid; with more faults, three codes
-  and `+N` show how many were omitted. Error cards show only a centred code.
+  deduplicated; when more than two are active, they page two at a time every
+  3 seconds without extending the card timer. Error cards show only a centred code.
   Production does not render catalog OLED text; the catalog's OLED-text
   validation rules still apply. New
   ERROR/CRITICAL episodes show once even while moving; unresolved faults
@@ -1691,13 +1694,15 @@ Things to know:
   GSV/MON-RF antenna checking and NAV-PVT speed accuracy gating stay enabled
   in both runtime modes. On **2026-10-20**, the owner saw the working production
   screen on hardware and requested much larger text filling the panel,
-  without descriptions. The revised layout uses U8g2 `logisoso26_tr`
-  for sats/OK/a single status code, `helvB14_tr` for multiple status codes,
-  and `logisoso38_tr` for error cards. Real font data gives `Sats: 99`
-  a 123-pixel advance (119x27 ink), status-grid `E9999` 53 pixels
-  (50x14 ink), and error `E9999` 121 pixels (116x38 ink).
-  It keeps two-pixel panel margins and separated rows; `+N` fits through
-  two digits. Full metrics, pixel positions and unchanged policy are in
+  without descriptions. The status card uses U8g2 `helvB14_tr` for `DEVICE_ID`
+  and active status codes, `helvB08_tr` for `Sats`, `logisoso22_tr` for the
+  satellite count (falling back to `helvB14_tr` when wider than the column,
+  such as 3+ digits), `logisoso26_tr` for `OK`, and `logisoso38_tr` for error
+  cards. Real font data gives `Sats` 22x8 ink, `99` 25x22 ink (`logisoso22_tr`),
+  status `E9999` 53-pixel advance (50x14 ink), and error `E9999` 121-pixel
+  advance (116x38 ink).
+  It keeps two-pixel panel margins, a centred vertical divider at x=64, and
+  separated rows. Full metrics, pixel positions and unchanged policy are in
   [DIAGNOSTICS.md](../DIAGNOSTICS.md#production-fonts-and-pixel-layout).
   The revised layout was approved on the bench on **2026-10-21**. Daylight
   readability is accepted as a limit of this panel; OLED current was

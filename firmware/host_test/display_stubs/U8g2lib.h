@@ -14,13 +14,17 @@ static const uint8_t u8g2_font_5x8_tf[] = {0};
 static const uint8_t u8g2_font_logisoso26_tr[] = {1};
 static const uint8_t u8g2_font_helvB14_tr[] = {2};
 static const uint8_t u8g2_font_logisoso38_tr[] = {3};
+static const uint8_t u8g2_font_helvB08_tr[] = {4};
+static const uint8_t u8g2_font_logisoso22_tr[] = {5};
 struct U8G2_SH1106_128X64_NONAME_F_HW_I2C {
     u8x8_t bus;
     unsigned sleeps = 0, wakes = 0, frames = 0;
     const uint8_t* font = nullptr;
     bool baseline = false;
     struct Text { unsigned x, y; std::string value; const uint8_t* font; };
+    struct VLine { unsigned x, y, height; };
     std::vector<Text> text;
+    std::vector<VLine> vlines;
     U8G2_SH1106_128X64_NONAME_F_HW_I2C(int, int) {}
     u8x8_t* getU8x8() { return &bus; }
     void transfers() {
@@ -39,8 +43,9 @@ struct U8G2_SH1106_128X64_NONAME_F_HW_I2C {
     void setFont(const uint8_t* value) { font = value; }
     void setFontPosTop() {}
     void setFontPosBaseline() { baseline = true; }
-    void clearBuffer() { text.clear(); }
+    void clearBuffer() { text.clear(); vlines.clear(); }
     void drawStr(unsigned x, unsigned y, const char* value) { text.push_back({x, y, value, font}); }
+    void drawVLine(unsigned x, unsigned y, unsigned h) { vlines.push_back({x, y, h}); }
     void sendBuffer() { ++frames; transfers(); }
     void setPowerSave(int off) { sleeps += off; wakes += !off; transfers(); }
 };
