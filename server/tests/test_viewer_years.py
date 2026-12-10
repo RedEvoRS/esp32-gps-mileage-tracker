@@ -530,14 +530,21 @@ class YearReviewTests(YearTestBase):
         with self.at("2026-02-01T12:00:00+00:00"):
             self.annotate(in_2026, purpose_note="Not a 2025 trip")
         section = self.section(self.review(2025), "late")
-        self.assertIn("(2)", section)
+        self.assertIn("Trip edits after the year ended (2)", section)
         self.assertIn("Note: Before two → At boundary", section)
         self.assertIn("Note: At boundary → After year end", section)
         self.assertNotIn("Before one →", section)
         self.assertNotIn("Not a 2025 trip", section)
         self.assertIn("2026-01-01 00:00 PST", section)
         self.assertIn(f'href="/trip/{first}"', section)
-        self.assertNotIn("Not a 2025 trip", self.section(self.review(2026), "late"))
+        later_page = self.review(2026)
+        later_late = self.section(later_page, "late")
+        self.assertIn("Trip edits after the year ended (0)", later_late)
+        self.assertIn("No trip edits after the year ended.", later_late)
+        self.assertNotIn("Not a 2025 trip", later_late)
+        later_close = self.section(later_page, "close-history")
+        self.assertIn("Closed and reopened (0)", later_close)
+        self.assertIn("2026 has not been closed or reopened.", later_close)
 
     def test_late_merge_split_and_merged_annotation_are_found_by_parts_and_aliases(self):
         first = self.add_trip("first", "2025-06-01T12:00:00Z")
@@ -570,14 +577,74 @@ class YearReviewTests(YearTestBase):
         with self.at("2026-02-01T12:00:00+00:00"):
             self.reopen_year(2025)
             self.close_year(2026)
-        section = self.section(self.review(2025), "late")
-        self.assertIn("(2)", section)
-        self.assertIn("Year closed", section)
-        self.assertIn("Year reopened", section)
-        self.assertIn('href="/?year=2025"', section)
-        other = self.section(self.review(2026), "late")
-        self.assertIn("(1)", other)
-        self.assertEqual(other.count("Year reopened"), 0)
+        page_2025 = self.review(2025)
+        closes = self.section(page_2025, "close-history")
+        self.assertIn("Closed and reopened (2)", closes)
+        self.assertIn("Year closed", closes)
+        self.assertIn("Year reopened", closes)
+        self.assertIn("Closed for edits.", closes)
+        self.assertIn("Reopened for edits.", closes)
+        self.assertNotIn("<th>Trip</th>", closes)
+        self.assertLess(closes.index("Year reopened"), closes.index("Year closed"))
+        late_2025 = self.section(page_2025, "late")
+        self.assertIn("Trip edits after the year ended (0)", late_2025)
+        self.assertIn("No trip edits after the year ended.", late_2025)
+        self.assertNotIn("Year closed", late_2025)
+        self.assertNotIn("Year reopened", late_2025)
+
+        page_2026 = self.review(2026)
+        other_closes = self.section(page_2026, "close-history")
+        self.assertIn("Closed and reopened (1)", other_closes)
+        self.assertIn("Year closed", other_closes)
+        self.assertEqual(other_closes.count("Year reopened"), 0)
+        self.assertIn("Trip edits after the year ended (0)", self.section(page_2026, "late"))
+
+    def test_close_and_reopen_before_year_end_leave_zero_trip_edits(self):
+        trip = self.add_trip("drive", "2026-06-01T12:00:00Z")
+        with self.at("2026-10-23T15:00:00+00:00"):
+            self.annotate(trip, category="business", purpose_note="In-year note", destination="Example Road")
+        for stamp, action in (("2026-10-23T16:00:00+00:00", self.close_year),
+                              ("2026-10-23T16:05:00+00:00", self.reopen_year),
+                              ("2026-10-23T16:10:00+00:00", self.close_year),
+                              ("2026-10-23T16:15:00+00:00", self.reopen_year)):
+            with self.at(stamp):
+                action(2026)
+        page = self.review(2026)
+        late = self.section(page, "late")
+        self.assertIn("Trip edits after the year ended (0)", late)
+        self.assertIn("No trip edits after the year ended.", late)
+        self.assertNotIn("Year closed", late)
+        self.assertNotIn("Year reopened", late)
+        self.assertNotIn("In-year note", late)
+        closes = self.section(page, "close-history")
+        self.assertIn("Closed and reopened (4)", closes)
+        self.assertEqual(closes.count("Year closed"), 2)
+        self.assertEqual(closes.count("Year reopened"), 2)
+        self.assertNotIn("In-year note", closes)
+
+    def test_late_trip_edit_and_close_reopen_rows_stay_in_separate_sections(self):
+        trip = self.add_trip("drive", "2026-06-01T12:00:00Z")
+        with self.at("2026-10-23T16:00:00+00:00"):
+            self.close_year(2026)
+        with self.at("2026-10-23T16:05:00+00:00"):
+            self.reopen_year(2026)
+        with self.at("2027-01-15T12:00:00+00:00"):
+            self.assertEqual(self.annotate(trip, purpose_note="Late edit after year end").status_code, 302)
+        with self.at("2027-01-20T12:00:00+00:00"):
+            self.close_year(2026)
+        page = self.review(2026)
+        late = self.section(page, "late")
+        self.assertIn("Trip edits after the year ended (1)", late)
+        self.assertIn("Late edit after year end", late)
+        self.assertIn(f'href="/trip/{trip}"', late)
+        self.assertNotIn("Year closed", late)
+        self.assertNotIn("Year reopened", late)
+        closes = self.section(page, "close-history")
+        self.assertIn("Closed and reopened (3)", closes)
+        self.assertEqual(closes.count("Year closed"), 2)
+        self.assertEqual(closes.count("Year reopened"), 1)
+        self.assertNotIn("Late edit after year end", closes)
+        self.assertNotIn(f'href="/trip/{trip}"', closes)
 
     def test_status_close_and_reopen_forms(self):
         page = self.review(2026)

@@ -1237,9 +1237,8 @@ year is open or closed. The review page brings together that year's category
 totals (calculated the same way as exports), undated trips (which count in no
 year), trips inside a merged trip (see below), trips without a category,
 business trips missing a purpose note or destination, unreadable trips, removed
-trips and their reasons, and edits made after the year ended. It also shows that
-year's own close and reopen history. The review includes edits made at or
-after local January 1 of the following year.
+trips and their reasons, trip edits made after the year ended (at or after local
+January 1 of the following year), and that year's own close and reopen history.
 
 A split drive belongs to both years and each year counts only its share;
 a drive with all counted miles after midnight belongs only to the new year.
