@@ -78,9 +78,12 @@ No token is prompted for, printed, passed as a command argument, or sent to the
 Docker daemon as a build argument. `.env` is parsed as data, never sourced.
 Installer-generated plain values and single quoted literals are supported;
 ambiguous interpolation/escape syntax fails closed. The token must be at least
-32 bytes. Other settings are gathered on `/dev/tty`, with password echo off.
-Host defaults to `.env`'s BIND_ADDR or the primary LAN IPv4 route's source address;
-the user confirms it. The ingest port defaults to 8090, as in Compose.
+32 bytes. Other settings are gathered on `/dev/tty`, with password echo off. The board
+name has no default and asks again on an empty or invalid answer (1-32
+lowercase letters, digits, `-` or `_`, starting with a lowercase letter or
+digit). Host defaults to `.env`'s BIND_ADDR or the primary LAN IPv4 route's
+source address; the user confirms it. The ingest port defaults to 8090, as in
+Compose.
 
 For automation, use `--non-interactive` and these environment variables:
 
