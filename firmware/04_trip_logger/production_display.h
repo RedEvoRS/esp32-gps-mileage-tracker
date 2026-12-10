@@ -107,6 +107,7 @@ static void drawProductionDisplay(const display::Output& out) {
         out.heard == gProductionLastOutput.heard &&
         out.errorCode == gProductionLastOutput.errorCode &&
         out.codeCount == gProductionLastOutput.codeCount &&
+        out.codePage == gProductionLastOutput.codePage &&
         std::strcmp(out.deviceId, gProductionLastOutput.deviceId) == 0 &&
         std::memcmp(out.codes, gProductionLastOutput.codes, sizeof out.codes) == 0) return;
     bool wasPowered = gProductionHaveOutput && gProductionLastOutput.powered;
@@ -114,13 +115,17 @@ static void drawProductionDisplay(const display::Output& out) {
     if (out.powered) {
         gProductionOled.clearBuffer();
         const auto pixels = display::layout(out);
+        if (pixels.divider.height > 0) {
+            gProductionOled.drawVLine(pixels.divider.x, pixels.divider.y, pixels.divider.height);
+        }
         for (unsigned i = 0; i < pixels.count; ++i) {
             const auto& text = pixels.text[i];
             switch (text.font) {
-            case display::Font::Sats: gProductionOled.setFont(u8g2_font_logisoso26_tr); break;
-            case display::Font::Codes: gProductionOled.setFont(u8g2_font_helvB14_tr); break;
-            case display::Font::Error: gProductionOled.setFont(u8g2_font_logisoso38_tr); break;
-            case display::Font::Device: gProductionOled.setFont(u8g2_font_helvB08_tr); break;
+            case display::Font::HelvB08: gProductionOled.setFont(u8g2_font_helvB08_tr); break;
+            case display::Font::HelvB14: gProductionOled.setFont(u8g2_font_helvB14_tr); break;
+            case display::Font::Logisoso22: gProductionOled.setFont(u8g2_font_logisoso22_tr); break;
+            case display::Font::Logisoso26: gProductionOled.setFont(u8g2_font_logisoso26_tr); break;
+            case display::Font::Logisoso38: gProductionOled.setFont(u8g2_font_logisoso38_tr); break;
             }
             gProductionOled.drawStr(text.x, text.baseline, text.value);
         }

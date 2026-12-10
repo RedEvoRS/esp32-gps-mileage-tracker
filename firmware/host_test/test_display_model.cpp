@@ -248,13 +248,116 @@ int main() {
     Condition many[64];
     for (unsigned i = 0; i < 64; ++i) many[i] = {uint16_t(6100+i), i+1, 0};
     card = statusCard(-1, many, 64);
-    assert(card.heard == -1 && card.codeCount == 64);
+    assert(card.heard == -1 && card.codeCount == 64 && card.codePage == 0);
     for (unsigned i = 0; i < 64; ++i) assert(card.codes[i] == 6100+i);
+    assert(codePages(0) == 1 && codePages(1) == 1 && codePages(2) == 1);
+    assert(codePages(3) == 2 && codePages(5) == 3 && codePages(64) == 32);
+    for (unsigned p = 0; p < 64; ++p) {
+        assert(statusCard(-1, many, 64, "car-01", uint8_t(p)).codePage == p % 32);
+    }
     ++cases;
     Condition sorted[] = {{3002, 1, 0}, {4003, 2, 0}, {4003, 3, 1}, {1000, 4, 0}};
     card = statusCard(7, sorted, 4);
-    assert(card.heard == 7 && card.codeCount == 2);
+    assert(card.heard == 7 && card.codeCount == 2 && card.codePage == 0);
     assert(card.codes[0] == 4003 && card.codes[1] == 3002); ++cases;
+
+    // Paging: <=2 codes stay on page 0; >2 codes advance every 3 s and wrap
+    // without extending the card's timer.
+    {
+        Condition two[] = {{3002, 1, 0}, {3006, 2, 0}};
+        model = DisplayModel{}; in = {}; in.now = 500; in.conditions = two; in.count = 2;
+        const uint32_t twoEnd = in.now + DisplayModel::kDurationMs;
+        assert(model.update(in).codePage == 0 && model.update(in).until == twoEnd);
+        in.now += kPageDurationMs;
+        assert(model.update(in).codePage == 0 && model.update(in).until == twoEnd);
+        in.now = twoEnd; assert(!model.update(in).powered);
+        ++cases;
+
+        // 3 codes -> 2 pages ([0,1], [2]); page 0 at 0 s, page 1 at 3 s, wrap at 6 s.
+        Condition three[] = {{3006, 1, 0}, {4001, 2, 0}, {3002, 3, 0}};
+        model = DisplayModel{}; in = {}; in.now = 1000; in.conditions = three; in.count = 3;
+        const uint32_t threeEnd = in.now + DisplayModel::kDurationMs;
+        const auto& p0 = model.update(in);
+        assert(p0.card == Card::StatusCard && p0.codeCount == 3 && p0.codePage == 0 && p0.until == threeEnd);
+        assert(p0.codes[0] == 3002 && p0.codes[1] == 3006 && p0.codes[2] == 4001);
+        in.now = 1000 + kPageDurationMs - 1;
+        assert(model.update(in).codePage == 0 && model.update(in).until == threeEnd);
+        in.now = 1000 + kPageDurationMs;
+        assert(model.update(in).codePage == 1 && model.update(in).until == threeEnd);
+        in.now = 1000 + 2 * kPageDurationMs - 1;
+        assert(model.update(in).codePage == 1 && model.update(in).until == threeEnd);
+        in.now = 1000 + 2 * kPageDurationMs;
+        assert(model.update(in).codePage == 0 && model.update(in).until == threeEnd);
+        in.now = threeEnd - 1;
+        assert(model.update(in).powered && model.update(in).until == threeEnd);
+        in.now = threeEnd; assert(!model.update(in).powered);
+        ++cases;
+
+        // Mixed severities (Critical, Error, Warning) on a user status card page
+        // in severity order; a new POWER tap resets to page 0.
+        Condition mixed[] = {{3002, 1, 0}, {4002, 2, 0}, {4003, 3, 0}};
+        model = DisplayModel{}; in = {}; in.now = 1500; in.userRequest = true;
+        in.conditions = mixed; in.count = 3;
+        const uint32_t mixedEnd = in.now + DisplayModel::kDurationMs;
+        const auto& m0 = model.update(in);
+        assert(m0.card == Card::StatusCard && m0.codeCount == 3 && m0.codePage == 0 && m0.until == mixedEnd);
+        assert(m0.codes[0] == 4003 && m0.codes[1] == 4002 && m0.codes[2] == 3002);
+        in.userRequest = false; in.now = 1500 + kPageDurationMs;
+        assert(model.update(in).codePage == 1 && model.update(in).until == mixedEnd);
+        in.userRequest = true; in.now += 500;
+        const uint32_t resetEnd = in.now + DisplayModel::kDurationMs;
+        assert(model.update(in).codePage == 0 && model.update(in).until == resetEnd);
+        ++cases;
+
+        // 5 codes -> 3 pages ([0,1], [2,3], [4]); last page holds 1 code, wraps at 9 s.
+        Condition five[5];
+        for (unsigned i = 0; i < 5; ++i) five[i] = {uint16_t(6100 + i), i + 1, 0};
+        model = DisplayModel{}; in = {}; in.now = 2000; in.conditions = five; in.count = 5;
+        const uint32_t fiveEnd = in.now + DisplayModel::kDurationMs;
+        assert(model.update(in).codePage == 0 && model.update(in).until == fiveEnd);
+        in.now = 2000 + kPageDurationMs;
+        assert(model.update(in).codePage == 1 && model.update(in).until == fiveEnd);
+        in.now = 2000 + 2 * kPageDurationMs;
+        assert(model.update(in).codePage == 2 && model.update(in).until == fiveEnd);
+        in.now = 2000 + 3 * kPageDurationMs;
+        assert(model.update(in).codePage == 0 && model.update(in).until == fiveEnd);
+        in.now = fiveEnd; assert(!model.update(in).powered);
+        ++cases;
+
+        // Dropping active codes from 5 to 2 while on page 1 returns to page 0 without extending until.
+        model = DisplayModel{}; in = {}; in.now = 3000; in.conditions = five; in.count = 5;
+        const uint32_t dropEnd = in.now + DisplayModel::kDurationMs;
+        model.update(in);
+        in.now = 3000 + kPageDurationMs;
+        assert(model.update(in).codePage == 1 && model.update(in).until == dropEnd);
+        in.count = 2; in.now += 100;
+        assert(model.update(in).codeCount == 2 && model.update(in).codePage == 0 && model.update(in).until == dropEnd);
+        in.now = dropEnd; assert(!model.update(in).powered);
+        ++cases;
+
+        // 64 codes -> 32 pages; advance every 3 s within kDurationMs without extending until.
+        model = DisplayModel{}; in = {}; in.now = 4000; in.conditions = many; in.count = 64;
+        const uint32_t manyEnd = in.now + DisplayModel::kDurationMs;
+        for (uint32_t elapsed = 0; elapsed < DisplayModel::kDurationMs; elapsed += kPageDurationMs) {
+            in.now = 4000 + elapsed;
+            const auto& o = model.update(in);
+            assert(o.powered && o.card == Card::StatusCard && o.codeCount == 64);
+            assert(o.codePage == (elapsed / kPageDurationMs) % 32 && o.until == manyEnd);
+        }
+        in.now = manyEnd; assert(!model.update(in).powered);
+        ++cases;
+
+        // Paging across uint32_t millis rollover keeps exact 3 s cadence and deadline.
+        model = DisplayModel{}; in = {}; in.now = UINT32_MAX - 1000; in.conditions = three; in.count = 3;
+        const uint32_t rollStart = in.now, rollEnd = rollStart + DisplayModel::kDurationMs;
+        assert(model.update(in).codePage == 0 && model.update(in).until == rollEnd);
+        in.now = rollStart + kPageDurationMs;
+        assert(model.update(in).codePage == 1 && model.update(in).until == rollEnd);
+        in.now = rollStart + 2 * kPageDurationMs;
+        assert(model.update(in).codePage == 0 && model.update(in).until == rollEnd);
+        in.now = rollEnd; assert(!model.update(in).powered);
+        ++cases;
+    }
 
     // Queue exhaustion drops excess episodes once; unchanged snapshots cannot
     // create a never-ending carousel. Both sources' same-code episodes count.

@@ -21,6 +21,11 @@ inline Motion motion(bool vbusLost, bool idle, bool tripMoving,
 }
 enum class Card { Blank, StatusCard, ErrorCard, UsbPowerCard, SwitchingOffCard };
 constexpr size_t kMaxDeviceId = 32;
+constexpr size_t kCodesPerPage = 2;
+constexpr uint32_t kPageDurationMs = 3000;
+inline size_t codePages(size_t codeCount) {
+    return codeCount > kCodesPerPage ? (codeCount + kCodesPerPage - 1) / kCodesPerPage : 1;
+}
 struct Condition {
     uint16_t code = 0;
     uint64_t episode = 0; // accepted raise sequence; zero means inactive/unknown
@@ -33,6 +38,7 @@ struct Output {
     int heard = -1;
     uint16_t codes[64] = {}; // unique, severity-ordered active warnings and above
     size_t codeCount = 0;
+    uint8_t codePage = 0;    // 0-based page index when codeCount > kCodesPerPage
     uint16_t errorCode = 0;
     char deviceId[kMaxDeviceId + 1] = {};
 };
@@ -55,7 +61,7 @@ inline Output usbPowerCard() {
     return out;
 }
 inline Output statusCard(int heard, const Condition* conditions, size_t count,
-                         const char* deviceId = nullptr) {
+                         const char* deviceId = nullptr, uint8_t codePage = 0) {
     Output out; out.card = Card::StatusCard; out.powered = true;
     out.heard = heard;
     if (deviceId) {
@@ -83,6 +89,7 @@ inline Output statusCard(int heard, const Condition* conditions, size_t count,
         }
         codes[j] = code;
     }
+    out.codePage = uint8_t(codePage % codePages(used));
     return out;
 }
 
@@ -164,7 +171,11 @@ public:
         if (out_.card == Card::StatusCard) {
             uint32_t until = out_.until;
             out_ = statusCard(in.heard, in.conditions, in.count, in.deviceId);
-            out_.until = until; // refresh content without restarting the interval
+            if (out_.codeCount > kCodesPerPage) {
+                size_t pages = codePages(out_.codeCount);
+                out_.codePage = uint8_t((uint32_t(in.now - started_) / kPageDurationMs) % pages);
+            }
+            out_.until = until; // refresh content and page without restarting the interval
         }
         return out_;
     }

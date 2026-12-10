@@ -281,11 +281,13 @@ with the current default; they do not scroll or flash.
   the bounded queue can miss excess episodes. A historical reset notice is
   not an active episode.
 - Tap **POWER** to request a status card in any motion state for its full
-  duration. It shows `Sats: N` (satellites heard), or `Sats: --` when unknown,
-  followed by `OK` when no faults are active or active warning-and-above codes,
-  most severe first. Up to four slots fit; with more faults, the last slot is
-  `+N`. `OK` describes the observed active list, not proof that every subsystem
-  has been tested. An error card shows one large `E####`.
+  duration. The left column shows `DEVICE_ID` (split onto two lines at the
+  first `-` or `_`); the right column shows `Sats N` (satellites heard, or
+  `Sats --` when unknown) above `OK` when no faults are active or active
+  warning-and-above codes, most severe first. More than two active codes page
+  two at a time every 3 seconds without extending the card timer. `OK`
+  describes the observed active list, not proof that every subsystem has been
+  tested. An error card shows one large `E####`.
 - While the board is running, **hold BOOT, then tap POWER** to toggle the live
   debug page. A two-second message confirms the change. POWER alone can overlay
   a status card in debug mode. Debug is not saved across power cycles; holding
@@ -1943,13 +1945,16 @@ Production policy:
   Routine status cards blank when motion becomes Moving; Unknown does not
   blank them. Every visible status card (boot, trip, reminder or POWER tap)
   refreshes its heard count and active codes without restarting its timer.
-- StatusCard: `Sats: N` or `Sats: --`, then `OK` when no faults are active,
-  otherwise only active warning-and-above `E####` codes, most severe first
-  (code order breaks ties). Duplicate active codes from the two upload
-  targets appear once. Up to four codes fit; if more are active, the final
-  slot shows `+N` for all omitted codes (three visible codes, up to `+61`).
-  There is no `Also:` label or catalog OLED description. ErrorCard shows
-  only one large centred `E####`, including for unknown codes.
+- StatusCard: two-column layout separated by a vertical divider at x=64.
+  The left column shows `DEVICE_ID` (split at the first `-` or `_`, truncated
+  with `...` to fit); the right column shows `Sats N` or `Sats --`, then `OK`
+  when no faults are active or active warning-and-above `E####` codes, most
+  severe first (code order breaks ties). Duplicate active codes from the two
+  upload targets appear once. When more than two codes are active (up to 64),
+  they split into severity-ordered pages of two (the last page may hold one)
+  and rotate every 3 seconds from the card's show time without extending its
+  timer. There is no `+N`, `Also:` label or catalog OLED description.
+  ErrorCard shows only one large centred `E####`, including for unknown codes.
 - Core 1 copies the same atomic observed/active/accepted-episode snapshots as
   the upload worker, from loop, trip-network and event-network producers.
   Each source is read once without waits or new cross-core locks. A concurrent
@@ -1983,12 +1988,14 @@ The screen is a brief aid; the server history remains the durable fault record.
 
 #### Production fonts and pixel layout
 
-U8g2 **2.36.18** supplies all four `_tr` fonts, including upper/lower case,
-digits, `:`, `+`, `-`, `_`, `.`, `?` and `OK`. `display_font_metrics.h` records
-actual bitmap bounds, offsets and advances decoded from the installed
-`u8g2_fonts.c` by `firmware/host_test/check_display_fonts.py`. The model
-contains structured content; the pure `production_display_layout.h` computes
-positions from these metrics, and the adapter draws using baseline coordinates.
+U8g2 **2.36.18** supplies all five `_tr` fonts (`helvB08_tr`, `helvB14_tr`,
+`logisoso22_tr`, `logisoso26_tr`, `logisoso38_tr`), including upper/lower case,
+digits, `-`, `_`, `.`, `?` and `OK`. `display_font_metrics.h` records actual
+bitmap bounds, offsets and advances decoded from the installed `u8g2_fonts.c`
+by `firmware/host_test/check_display_fonts.py`. The model contains structured
+content (including the current status-code page); the pure
+`production_display_layout.h` computes positions from these metrics, and the
+adapter draws using baseline coordinates.
 
 The 128x64 panel keeps at least **2 pixels of margin** on every edge.
 Ink ranges below use `[left,right)` and `[top,bottom)`: right/bottom are
@@ -1996,30 +2003,37 @@ exclusive, so width/height are the difference of the bounds. Baselines are U8g2
 draw coordinates. Horizontal centring uses actual ink bounds, including
 glyph offsets, rather than nominal font sizes or character counts.
 
-- **Device ID: `u8g2_font_helvB08_tr`.** Centred on the top status-card row at
-  baseline 10, placing ink in `y=[2,10)` (or `y=[2,12)` with descenders
-  `g`, `j`, `p`, `q`, `y`, `_`). Valid 1–32-character IDs matching
-  `[a-z0-9][a-z0-9_-]{0,31}` fit as-is when their ink width is at most 124
-  pixels; longer IDs truncate to the longest prefix plus `...` that fits within
-  the 2-pixel margins.
-- **Sats: `u8g2_font_helvB14_tr`.** Baseline 28 places ink in `y=[14,28)`,
-  keeping at least 2 blank pixels below the device-ID row and 4 blank pixels
-  above a two-row fault grid. `Sats: 99` advances 72 pixels (70x14 ink);
-  `Sats: --` and three-digit counts (`Sats: 255`, 82-pixel advance, 80x14 ink)
-  fit directly, with `helvB08_tr` as a defensive fallback for larger integers.
-- **No faults or one code:** the lower line uses `logisoso26_tr`,
-  baseline 61, centred across the panel. `OK` has 34-pixel advance and
-  30x26 ink at origin `(47,61)` (ink x=[49,79), y=[35,61)).
-  `E9999` advances 85 pixels with 81x26 ink; digit `3` can extend the bottom bound to 62 (last occupied y=61).
-- **Multiple codes: `u8g2_font_helvB14_tr`.** Two 62-pixel cells per row
-  start at x=2 and x=64, with at most two rows (four slots). `E9999`
-  advances 53 pixels and has 50x14 ink (`E` advances 13; digits 10).
-  With three/four tokens, baselines are 46 and 62, placing ink at
-  y=[32,46) and y=[48,62). For `E9999`, draw origins are x=6 and x=68,
-  placing ink at x=[8,58) and x=[70,120). With only two tokens, baseline
-  55 centres the single row in the lower area. `+99` advances 31 pixels,
-  with 29x13 ink; all `+N` values through two digits fit a full slot.
-  Font 18 in the same bold Helvetica family cannot fit two codes per row.
+- **Divider:** a 1-pixel vertical line at `x=64` from `y=4` to `y=59` inclusive
+  (`y=[4,60)`, drawn with `drawVLine(64, 4, 56)`), separating the status card
+  into two 60-pixel columns: left `x=[2,62)` and right `x=[66,126)`.
+- **Device ID (left column): `u8g2_font_helvB14_tr`.** Valid characters
+  `[a-z0-9_-]` stay intact; any other character becomes `?`. Names whose first
+  `-` or `_` leaves two non-empty parts split there (dropping that separator)
+  into two lines centred in `x=[2,62)` at baselines 29 and 49 (worst-case ink
+  `y=[15,33)` and `y=[35,53)`, keeping at least 2 blank pixels between lines).
+  Names with no separator or an empty part (dropping a trailing separator when
+  non-empty) show one line centred at baseline 39 (`y=[25,43)`). Any line wider
+  than 60 pixels truncates to the longest prefix plus `...` that fits.
+- **Satellites (right column, top): `u8g2_font_helvB08_tr` +
+  `u8g2_font_logisoso22_tr`.** Both sit on baseline 24 with a 3-pixel ink gap,
+  centred as a pair in `x=[66,126)`. `Sats` in `helvB08_tr` has 22x8 ink
+  (`y=[16,24)`). Counts `0`–`99` (up to 25x22 ink; digit `3` extends to
+  `y=[2,25)`) and `--` (24x3 ink, `y=[14,17)`) fit in `logisoso22_tr` with pair
+  widths up to 50 pixels (`Sats --` is 49 pixels). If the pair exceeds 60 pixels
+  (3+ digits such as `100`–`999`), the count switches to `helvB14_tr` on baseline
+  24 (up to 29x13 ink, pair width 54 pixels), with `helvB08_tr` as a defensive
+  fallback for larger integers.
+- **No active codes (right column, bottom): `u8g2_font_logisoso26_tr`.** `OK`
+  sits at baseline 61, centred in `x=[66,126)`, with 34-pixel advance and 30x26
+  ink at origin `(79,61)` (`x=[81,111)`, `y=[35,61)`).
+- **Active codes (right column, bottom): `u8g2_font_helvB14_tr`.** `E9999`
+  advances 53 pixels and has 50x14 ink (`E` advances 13; digits 10), drawing at
+  origin `x=69` (`x=[71,121)`). One code sits at baseline 54 (`y=[40,54)`).
+  Two codes sit at baselines 44 (`y=[30,44)`) and 62 (`y=[48,62)`), leaving
+  5 blank pixels below `Sats 33` and 4 blank pixels between rows. More than two
+  codes (up to 64) split into severity-ordered pages of two (an odd final page
+  holds one code at baseline 54) and rotate every 3 seconds from show time
+  without extending the card timer.
 - **Error: `u8g2_font_logisoso38_tr`.** `E9999` advances 121 pixels
   (`E` 25; digits 24) with 116x38 ink. Origin `(3,51)` centres it at
   x=[6,122), y=[13,51). Codes containing `3` have 39-pixel ink height;
@@ -2027,9 +2041,11 @@ glyph offsets, rather than nominal font sizes or character counts.
   ink width for `E9999`, exceeding the inner width.
 
 Host tests exhaust all four-digit error values and status-code layouts,
-satellite values 0..99, stale GSV, unknown codes, all 1..64 active-code
-counts, and two-digit overflow strings. They check panel margins, glyph
-coverage, row/column separation and adapter font/coordinate selection.
+satellite values `--` and `0`..`999`, stale GSV, unknown codes, all 1..64
+active-code counts across every page, 3-second page rotation and timer
+preservation, and device-name splitting/truncation/sanitization. They check
+panel and column margins, divider clearance, glyph coverage, row/column
+separation and adapter font/coordinate/divider selection.
 When U8g2 is installed, the host runner also compares the committed metrics
 with the actual library (set `U8G2_DIR` for a nonstandard installation).
 The catalog's OLED-text validation rules still apply.
