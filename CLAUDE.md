@@ -374,7 +374,9 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
 - Diagnostic uploads: after GPX batches, use exact validated acknowledgments,
   request buffers allocated once per boot in pseudo-static RAM (PSRAM; if
   that fails, uploads are off and the journal stays local), a ten-second
-  deadline and independent retry state. Current snapshots include
+  deadline and independent retry state. A successful diagnostics post that
+  clears its own HTTP/ack fault can send one bounded same-drain recovery
+  check-in, using at most one additional revision. Current snapshots include
   observed/active conditions and AP-absence counts. A single record the
   server still rejects after the batch is halved down to it uses a reserved
   bounded inspection slot and durable loss accounting. Heartbeats use existing awake opportunities

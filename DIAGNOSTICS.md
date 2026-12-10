@@ -1338,6 +1338,8 @@ failed clean shutdown remounts the stores that were usable before it and
 invalidates journal caches while retaining the boot identity and RAM queue.
 A card taken out of use after a failed capacity query stays out of use, and
 the tracker attempts to switch its rail off.
+Sealing skips that unavailable card. Failed sealing on a usable store or records
+still queued in RAM continue to report an incomplete drain/seal.
 RAM-only history is lost on reset/power-off. Hardware tests must measure
 individual VFS operation latency and trip-write delay, plus induced failures
 during sealing and remount.
@@ -1778,15 +1780,21 @@ condition when either target is unhealthy; clearing one target does not clear
 the other. The optional
 `pending_events` count is omitted to avoid a full journal scan per upload.
 
-One newly persisted revision is allocated per drain opportunity (normally no
-more than one per 30-second awake network tick). All batches and probes during
-that opportunity reuse **identical snapshot bytes**, for at most ten seconds.
+One newly persisted revision is allocated per drain opportunity (normally one
+per 30-second awake network tick). When a successful diagnostics post clears an
+events-target HTTP fault (E5003–E5009) or E5010, the worker can allocate **one
+additional revision** and send an empty check-in with the recovered snapshot in
+the same drain. This follow-up shares the ten-second deadline, trip priority,
+hold/abort checks and independent retry state. A failed follow-up stops the
+drain and backs off; a deferred follow-up leaves the snapshot due next tick.
+Batches and singleton-rejection probes reuse **identical snapshot bytes** until
+that recovery refresh; subsequent batches reuse the refreshed bytes.
 The next opportunity captures new observations and allocates another revision;
 there are no snapshot allocations per scan, producer event or idle service slice.
 Observed/active changes also request a new check-in on the next normal awake
-network tick, even after their journal events have drained. Successful upload
-recovery therefore cannot leave an active fault snapshot stranded until the
-24-hour heartbeat. Unchanged observations do not mark a snapshot dirty.
+network tick, even after their journal events have drained. Deferred recovery
+therefore does not wait for the 24-hour heartbeat. Unchanged observations do not
+mark a snapshot dirty.
 Each allocation is one 80-byte metadata slot write/read-back per mounted SD or
 LittleFS journal, in addition to normal ack/segment/loss metadata. NVS writes
 the recovery marker only on topology/recovery/failure transitions, as described

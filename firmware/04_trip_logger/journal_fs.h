@@ -10,8 +10,9 @@ namespace diagnostics {
 // when a trip/upload requests the lock. No persistent handles survive a call.
 template<class IO> class MountedJournalFs : public EventLogFs {
 public:
-    MountedJournalFs(IO& io, const bool& mounted, bool (*allow)())
-        : io_(io), mounted_(mounted), allow_(allow) {}
+    MountedJournalFs(IO& io, const bool& mounted, bool (*allow)(), bool (*available)() = nullptr)
+        : io_(io), mounted_(mounted), allow_(allow), available_(available) {}
+    bool available() const override { return mounted_ && (!available_ || available_()); }
     bool begin() override {
         return checkAllowed() && io_.directory("/diag");
     }
@@ -58,6 +59,7 @@ private:
     IO& io_;
     const bool& mounted_;
     bool (*allow_)();
+    bool (*available_)();
     bool deferred_ = false;
     bool checkAllowed() {
         deferred_ = false;

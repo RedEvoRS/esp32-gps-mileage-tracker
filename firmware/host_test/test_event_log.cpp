@@ -36,6 +36,7 @@ struct MemoryFs : EventLogFs {
     size_t writes = 0, calls = 0, lists = 0, listEntriesVisited = 0, reads = 0;
     size_t allocationUnit = 1, peakAllocated = 0;
     bool begin() override { ++calls; deferredFlag = false; return mounted; }
+    bool available() const override { return mounted; }
     bool deferred() const override { return deferredFlag; }
     Result list(size_t skip, ListVisitor visitor, void* context) override {
         ++calls; ++lists; deferredFlag = false;
@@ -915,9 +916,30 @@ static void resumableSinglePassInventory() {
     std::cout << "EventLog #797: single-pass resumable inventory completed " << totalFiles
               << " entries across " << sd.lists << " deferred slices passed\n";
 }
+static void sealAvailability() {
+    MemoryFs sd, flash; auto log = logger(&sd, &flash);
+    add(*log);
+    sd.mounted = false;
+    log->invalidateStorage();
+    add(*log);
+    assert(log->seal() && log->stats().queued == 0);
+    assert(flash.files.count("/diag/seg-00000001.ready"));
+    // Available but unreadable/rename-failing media still fails sealing.
+    sd.mounted = true; sd.failList = true;
+    assert(!log->seal());
+    sd.failList = false; sd.failRename = true;
+    log->invalidateStorage();
+    assert(!log->seal());
+    EventLog ram(nullptr, nullptr);
+    assert(ram.begin(boot1, 1, "test-1"));
+    assert(ram.submit(notice()) == EventLog::Submit::Accepted);
+    assert(!ram.seal() && ram.stats().queued == 1);
+    std::cout << "EventLog: seal skips unavailable media but retains usable-store and queued-RAM failures passed\n";
+}
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "--protocol") { protocolInputs(); return 0; }
     invalidAccounting();
+    sealAvailability();
     std::cout << "EventLog sizeof: " << sizeof(EventLog) << "; Batch sizeof: " << sizeof(EventLog::Batch) << " bytes\n";
     std::cerr << "identity\n"; basicAndIdentity();
     std::cerr << "cached append\n"; cachedAppendCost();

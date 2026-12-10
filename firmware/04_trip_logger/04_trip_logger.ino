@@ -393,8 +393,9 @@ static bool gEventIoBudget = false; // core-0 only, cooperative VFS deadline
 static uint32_t gEventIoStarted = 0;
 static bool journalMayRun();
 static bool sdJournalMayRun();
+static bool sdJournalAvailable();
 static JournalPlatformIo gSdJournalIo("/sd", &sdWriteFailureCount()), gFlashJournalIo("/littlefs");
-static diagnostics::MountedJournalFs<JournalPlatformIo> gSdJournalFs(gSdJournalIo, gSdMounted, sdJournalMayRun);
+static diagnostics::MountedJournalFs<JournalPlatformIo> gSdJournalFs(gSdJournalIo, gSdMounted, sdJournalMayRun, sdJournalAvailable);
 static diagnostics::MountedJournalFs<JournalPlatformIo> gFlashJournalFs(gFlashJournalIo, gFlashMounted, journalMayRun);
 // Static storage, never the 12 KiB network task stack.
 static diagnostics::NvsRevisionState gRevisionState;
@@ -687,6 +688,9 @@ static bool journalMayRun() {
 
 static bool sdJournalMayRun() {
     return !gSdUnavailable.load() && journalMayRun();
+}
+static bool sdJournalAvailable() {
+    return tripStoreAvailable(SD);
 }
 
 static void journalStorageFaults() {
