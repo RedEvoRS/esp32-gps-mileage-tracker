@@ -12,7 +12,7 @@ struct PartitionStub {
     size_t failReadAt = SIZE_MAX;
     int finds = 0;
     size_t readBytes = 0;
-    std::vector<size_t> readOffsets;
+    StubHistory<size_t> readOffsets;
     bool wrongLookup = false;
 };
 inline PartitionStub g_partition;

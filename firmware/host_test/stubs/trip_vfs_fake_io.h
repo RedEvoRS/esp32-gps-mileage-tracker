@@ -37,7 +37,10 @@ inline int openHandle(const char* full, int flags, bool batch) {
     const bool canCreate = create || (append && disk == &g_sdDisk);
     if ((create && exists) || (!exists && !canCreate) || failed(*disk, "open", batch)) return -1;
     if (!batch && disk->openHandles) { std::fprintf(stderr, "repair reader still open\n"); std::abort(); }
-    if (!exists) { disk->mutatedDirectory(); disk->files.emplace(relative, ""); }
+    if (!exists) {
+        disk->mutatedDirectory(); disk->files.emplace(relative, "");
+        if (disk->hooks) disk->hooks->onTruncate(relative, 0);
+    }
     int fd = nextFd++;
     handles.emplace(fd, Handle{disk, relative, 0, batch, append}); ++disk->openHandles;
     return fd;
@@ -48,11 +51,14 @@ inline int ftruncate(int fd, off_t cut) {
     auto& h = handles.at(fd);
     if (failed(*h.disk, "truncate") || cut < 0 || static_cast<size_t>(cut) > h.disk->files.at(h.path).size()) return -1;
     h.disk->files.at(h.path).resize(static_cast<size_t>(cut));
+    if (h.disk->hooks) h.disk->hooks->onTruncate(h.path, static_cast<size_t>(cut));
     return 0;
 }
 inline int fsync(int fd) {
     auto& h = handles.at(fd);
-    return failed(*h.disk, "sync", h.batch) ? -1 : 0;
+    if (failed(*h.disk, "sync", h.batch)) return -1;
+    if (h.disk->hooks) h.disk->hooks->onSync(h.path);
+    return 0;
 }
 inline off_t lseek(int fd, off_t offset, int whence) {
     auto& h = handles.at(fd);
@@ -79,8 +85,10 @@ inline ssize_t write(int fd, const void* bytes, size_t size) {
     size_t n = std::min(size, room + overwrite);
     if (!h.batch) n = std::min(n, h.disk->repairWriteLimit);
     ++h.disk->writeCalls;
+    const size_t startOffset = h.offset;
     file.replace(h.offset, std::min(n, overwrite), static_cast<const char*>(bytes), n);
     h.offset += n;
+    if (h.disk->hooks && n > 0) h.disk->hooks->onWriteAt(h.path, startOffset, static_cast<const char*>(bytes), n);
     // A write can modify bytes before the driver returns an error.
     if (h.batch && failed(*h.disk, "write", true)) return -1;
     return static_cast<ssize_t>(n);

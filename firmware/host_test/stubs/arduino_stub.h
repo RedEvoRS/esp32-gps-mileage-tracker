@@ -22,6 +22,15 @@ using std::isnan;
 
 // ---- time / misc ------------------------------------------------------
 extern uint32_t g_millis;
+inline bool g_disableStubHistory = false;
+template <typename T> struct StubHistory : std::vector<T> {
+    using std::vector<T>::vector;
+    void push_back(const T& v) { if (!g_disableStubHistory) std::vector<T>::push_back(v); }
+    void push_back(T&& v) { if (!g_disableStubHistory) std::vector<T>::push_back(std::move(v)); }
+    bool operator==(const StubHistory& o) const { return static_cast<const std::vector<T>&>(*this) == static_cast<const std::vector<T>&>(o); }
+    bool operator==(const std::vector<T>& o) const { return static_cast<const std::vector<T>&>(*this) == o; }
+    bool operator!=(const std::vector<T>& o) const { return !(*this == o); }
+};
 inline uint32_t millis() { return g_millis; }
 // delay() takes no time unless a test sets g_delayHook. A test escapes one
 // of setup()'s halt loops by throwing from the hook.
@@ -58,7 +67,13 @@ inline void digitalWrite(int pin, int level) {
 }
 inline int digitalRead(int pin) { return g_digitalReadHook ? g_digitalReadHook(pin) : HIGH; }
 inline int digitalPinToInterrupt(int p) { return p; }
-inline void attachInterrupt(int, void (*)(), int) {}
+struct InterruptBinding { void (*isr)() = nullptr; int mode = 0; };
+inline std::map<int, InterruptBinding> g_interrupts;
+inline void attachInterrupt(int irq, void (*isr)(), int mode) { g_interrupts[irq] = {isr, mode}; }
+inline void triggerInterrupt(int irq) {
+    auto it = g_interrupts.find(irq);
+    if (it != g_interrupts.end() && it->second.isr) it->second.isr();
+}
 
 struct timeval_stub { long long tv_sec; long tv_usec; };
 #define timeval timeval_stub
@@ -91,8 +106,10 @@ inline struct tm* gmtime_r_stub(const time_t* t, struct tm* out) {
 #define gmtime_r gmtime_r_stub
 static const char* g_ntpServers[2] = {};
 static unsigned g_ntpConfigCalls = 0;
+inline std::function<void(const char*, const char*)> g_configTimeHook;
 inline void configTime(int, int, const char* first, const char* second) {
     g_ntpServers[0] = first; g_ntpServers[1] = second; ++g_ntpConfigCalls;
+    if (g_configTimeHook) g_configTimeHook(first, second);
 }
 // Mirrors Arduino's plausibility test, including a retained RTC with drift.
 // It deliberately does not prove that an SNTP response was received.
@@ -127,12 +144,12 @@ public:
 // ---- Serial -------------------------------------------------------------
 struct SerialStub {
     bool quiet = true;
-    std::vector<std::string> log;
+    StubHistory<std::string> log;
     uint32_t beginMs = 0;
-    std::vector<uint32_t> logMs;
+    StubHistory<uint32_t> logMs;
     uint32_t txTimeoutMs = 100;
     size_t txBufferSize = 256;
-    std::vector<std::string> calls, writes;
+    StubHistory<std::string> calls, writes;
     std::function<void(const std::string&)> onWrite;
     void begin(int baud) { beginMs = millis(); calls.push_back("begin:" + std::to_string(baud)); }
     size_t setTxBufferSize(size_t size) {
@@ -177,7 +194,18 @@ public:
 // capacity allows (a partial commit is possible); size() reports the
 // committed size. Faults: failNextOpens, failFlushes (flash error), and a
 // byte capacity (full filesystem).
+struct FakeDiskHooks {
+    virtual ~FakeDiskHooks() = default;
+    virtual void onMkdir(const std::string& path) = 0;
+    virtual void onTruncate(const std::string& path, size_t size) = 0;
+    virtual void onWriteAt(const std::string& path, size_t offset, const char* data, size_t size) = 0;
+    virtual void onSync(const std::string& path) = 0;
+    virtual void onRemove(const std::string& path) = 0;
+    virtual void onRename(const std::string& from, const std::string& to) = 0;
+    virtual void onFormat() = 0;
+};
 struct FakeDisk {
+    FakeDiskHooks* hooks = nullptr;
     unsigned mkdirCalls = 0, writeCalls = 0;
     std::map<std::string, std::string> files;
     size_t capacity = 1 << 22;
@@ -198,7 +226,7 @@ struct FakeDisk {
     std::string repairFailOperation;
     unsigned repairFailuresToSkip = 0;
     size_t repairWriteLimit = SIZE_MAX;
-    std::vector<std::string> repairOperations;
+    StubHistory<std::string> repairOperations;
     void (*onRead)() = nullptr;  // simulate the other core interrupting a queue scan
     int removeCount = 0;
     bool invalidateDirectoryOnMutation = false;
@@ -250,9 +278,14 @@ struct FileImpl {
         else if (disk->failFlushes > 0) { disk->failFlushes--; return false; }
         auto it = disk->files.find(path);
         if (it == disk->files.end()) return false;
+        size_t oldSize = it->second.size();
         size_t room = disk->capacity > disk->used() ? disk->capacity - disk->used() : 0;
         size_t n = std::min(room, pending.size());
         it->second.append(pending, 0, n);
+        if (disk->hooks && n > 0) {
+            disk->hooks->onWriteAt(path, oldSize, it->second.data() + oldSize, n);
+            disk->hooks->onSync(path);
+        }
         pending.erase(0, n);
         return pending.empty();
     }
@@ -315,7 +348,11 @@ struct FS {
         for (auto& kv : g_disk.files) if (kv.first.rfind(pre, 0) == 0) return true;
         return dirs.count(path) > 0;
     }
-    bool mkdir(const char* p) { ++g_disk.mkdirCalls; dirs.insert(p); return true; }
+    bool mkdir(const char* p) {
+        ++g_disk.mkdirCalls; dirs.insert(p);
+        if (g_disk.hooks) g_disk.hooks->onMkdir(p);
+        return true;
+    }
     File open(const char* path, const char* mode = "r") {
         if (path == g_disk.failOpenPath) return File();
         if (g_disk.failNextOpens > 0) { g_disk.failNextOpens--; return File(); }
@@ -334,8 +371,13 @@ struct FS {
         else {
             f->writable = true;
             if (!g_disk.files.count(ps)) g_disk.mutatedDirectory();
-            if (mode[0] == 'w') g_disk.files[ps] = "";
-            else if (!g_disk.files.count(ps)) g_disk.files[ps] = "";
+            if (mode[0] == 'w') {
+                g_disk.files[ps] = "";
+                if (g_disk.hooks) g_disk.hooks->onTruncate(ps, 0);
+            } else if (!g_disk.files.count(ps)) {
+                g_disk.files[ps] = "";
+                if (g_disk.hooks) g_disk.hooks->onTruncate(ps, 0);
+            }
         }
         return File(f);
     }
@@ -344,6 +386,7 @@ struct FS {
         g_disk.removeCount++;
         if (g_disk.failRemoves > 0) { g_disk.failRemoves--; return false; }
         if (!g_disk.files.erase(p)) return false;
+        if (g_disk.hooks) g_disk.hooks->onRemove(p);
         g_disk.mutatedDirectory(); return true;
     }
     bool rename(const char* a, const char* b) {
@@ -351,7 +394,9 @@ struct FS {
         if (!g_disk.renameOverwrites && g_disk.files.count(b)) return false;
         auto it = g_disk.files.find(a); if (it == g_disk.files.end()) return false;
         g_disk.mutatedDirectory();
-        g_disk.files[b] = it->second; g_disk.files.erase(a); return true;
+        g_disk.files[b] = it->second; g_disk.files.erase(a);
+        if (g_disk.hooks) g_disk.hooks->onRename(a, b);
+        return true;
     }
 };
 }
@@ -366,6 +411,7 @@ struct LittleFSStub : fs::FS {
         if (!g_disk.failMount) { g_disk.mounted = true; return true; }
         if (!formatOnFail) return false;
         g_disk.files.clear();
+        if (g_disk.hooks) g_disk.hooks->onFormat();
         return true;
     }
     bool format() {
@@ -373,6 +419,7 @@ struct LittleFSStub : fs::FS {
         if (g_disk.failFormat) return false;
         g_disk.files.clear();
         dirs.clear();
+        if (g_disk.hooks) g_disk.hooks->onFormat();
         g_disk.failMount = g_disk.failRemount;
         return true;
     }
@@ -396,7 +443,7 @@ struct SPIClass {
 };
 constexpr uint8_t CARD_NONE = 0, CARD_SD = 2, CARD_SDHC = 3;
 inline FakeDisk g_sdDisk;
-inline std::vector<std::string> g_powerEvents;
+inline StubHistory<std::string> g_powerEvents;
 struct SDStub : fs::FS {
     bool cardPresent = false, corruptFat = false;
     int begins = 0, ends = 0;
@@ -440,19 +487,53 @@ struct SDStub : fs::FS {
 inline SDStub SD;
 
 // ---- Preferences ----------------------------------------------------------
+struct NvsBackend {
+    virtual ~NvsBackend() = default;
+    virtual bool begin(const char* ns, bool readOnly) = 0;
+    virtual bool isKey(const char* ns, const char* key) = 0;
+    virtual bool getUInt(const char* ns, const char* key, uint32_t& out) = 0;
+    virtual bool putUInt(const char* ns, const char* key, uint32_t value) = 0;
+    virtual bool getU64(const char* ns, const char* key, uint64_t& out) = 0;
+    virtual bool putU64(const char* ns, const char* key, uint64_t value) = 0;
+    virtual int nvsOpen(const char* ns, int mode, unsigned& handle) = 0;
+    virtual int nvsGetU64(unsigned handle, const char* key, uint64_t& out) = 0;
+    virtual void nvsClose(unsigned handle) = 0;
+};
+inline NvsBackend* g_nvsBackend = nullptr;
 struct Preferences {
     std::map<std::string, uint32_t> kv;
+    std::string ns_;
     inline static unsigned begins = 0;
-    bool begin(const char*, bool) { ++begins; return !failBegin; }
-    uint32_t getUInt(const char* k, uint32_t d) { auto it = kv.find(k); return it == kv.end() ? d : it->second; }
-    void putUInt(const char* k, uint32_t v) { kv[k] = v; }
+    bool begin(const char* ns, bool ro) {
+        ++begins; ns_ = ns ? ns : "";
+        if (g_nvsBackend) return !failBegin && g_nvsBackend->begin(ns_.c_str(), ro);
+        return !failBegin;
+    }
+    uint32_t getUInt(const char* k, uint32_t d) {
+        if (g_nvsBackend) { uint32_t v = d; return g_nvsBackend->getUInt(ns_.c_str(), k, v) ? v : d; }
+        auto it = kv.find(k); return it == kv.end() ? d : it->second;
+    }
+    void putUInt(const char* k, uint32_t v) {
+        if (g_nvsBackend) { g_nvsBackend->putUInt(ns_.c_str(), k, v); return; }
+        kv[k] = v;
+    }
     inline static std::map<std::string, uint64_t> durable64;
     inline static bool failWrite64 = false, failRead64 = false, failBegin = false;
     inline static std::string failWrite64Key;
-    bool isKey(const char* k) { return durable64.count(k) || kv.count(k); }
-    uint64_t getULong64(const char* k, uint64_t d) { return !failRead64 && durable64.count(k) ? durable64[k] : d; }
+    bool isKey(const char* k) {
+        if (g_nvsBackend) return g_nvsBackend->isKey(ns_.c_str(), k);
+        return durable64.count(k) || kv.count(k);
+    }
+    uint64_t getULong64(const char* k, uint64_t d) {
+        if (g_nvsBackend) {
+            if (failRead64) return d;
+            uint64_t v = d; return g_nvsBackend->getU64(ns_.c_str(), k, v) ? v : d;
+        }
+        return !failRead64 && durable64.count(k) ? durable64[k] : d;
+    }
     size_t putULong64(const char* k, uint64_t v) {
         if (failWrite64 || (!failWrite64Key.empty() && failWrite64Key == k)) return 0;
+        if (g_nvsBackend) return g_nvsBackend->putU64(ns_.c_str(), k, v) ? sizeof(v) : 0;
         durable64[k] = v; return sizeof(v);
     }
     void end() {}
@@ -470,24 +551,38 @@ inline bool g_failMutexCreate = false;
 inline SemaphoreHandle_t xSemaphoreCreateMutex() { return g_failMutexCreate ? nullptr : (void*)1; }
 extern int g_lockDepth;
 inline std::function<void(uint32_t)> g_semaphoreTakeHook;
-inline int xSemaphoreTake(SemaphoreHandle_t, uint32_t wait) {
+inline std::function<int(SemaphoreHandle_t, uint32_t)> g_semaphoreTakeImpl;
+inline std::function<int(SemaphoreHandle_t)> g_semaphoreGiveImpl;
+inline int xSemaphoreTake(SemaphoreHandle_t h, uint32_t wait) {
     if (g_semaphoreTakeHook) g_semaphoreTakeHook(wait);
+    if (g_semaphoreTakeImpl) return g_semaphoreTakeImpl(h, wait);
     if (!wait && g_lockDepth) return 0;
     if (g_lockDepth != 0) { fprintf(stderr, "FATAL: re-entrant FS_LOCK (would deadlock)\n"); exit(3); }
     g_lockDepth++; return 1;
 }
-inline int xSemaphoreGive(SemaphoreHandle_t) { g_lockDepth--; return 1; }
+inline int xSemaphoreGive(SemaphoreHandle_t h) {
+    if (g_semaphoreGiveImpl) return g_semaphoreGiveImpl(h);
+    g_lockDepth--; return 1;
+}
 constexpr int pdPASS = 1;
 inline int g_taskCreates = 0;
-inline int xTaskCreatePinnedToCore(void (*)(void*), const char*, int, void*, int, void*, int) {
-    g_taskCreates++; return pdPASS;
+inline std::function<int(void (*)(void*), const char*, int, void*, int, void*, int)> g_taskCreateHook;
+inline int xTaskCreatePinnedToCore(void (*fn)(void*), const char* name, int stack, void* arg,
+                                   int prio, void* handle, int core) {
+    g_taskCreates++;
+    return g_taskCreateHook ? g_taskCreateHook(fn, name, stack, arg, prio, handle, core) : pdPASS;
 }
 inline unsigned g_stackHighWaterBytes = 4096;
 inline unsigned uxTaskGetStackHighWaterMark(void*) { return g_stackHighWaterBytes; }
 inline int g_currentCore = 1;
-inline int xPortGetCoreID() { return g_currentCore; }
+inline std::function<int()> g_coreIdHook;
+inline int xPortGetCoreID() { return g_coreIdHook ? g_coreIdHook() : g_currentCore; }
 inline void (*g_taskDelayHook)(uint32_t ms) = nullptr;
-inline void vTaskDelay(uint32_t ms) { g_millis += ms; if (g_taskDelayHook) g_taskDelayHook(ms); }
+inline void (*g_vTaskDelayImpl)(uint32_t ms) = nullptr;
+inline void vTaskDelay(uint32_t ms) {
+    if (g_vTaskDelayImpl) { g_vTaskDelayImpl(ms); return; }
+    g_millis += ms; if (g_taskDelayHook) g_taskDelayHook(ms);
+}
 #define pdMS_TO_TICKS(x) (x)
 
 // ---- hardware odds and ends (compile-only) ----------------------------------
@@ -495,6 +590,11 @@ struct TwoWire {
     uint8_t address = 0, cursor = 0;
     std::vector<uint8_t> tx, rx;
     size_t rxAt = 0;
+    struct I2cDevice {
+        std::function<uint8_t(TwoWire&, bool)> onTx;
+        std::function<size_t(TwoWire&, size_t)> onRx;
+    };
+    std::map<uint8_t, I2cDevice> devices;
     inline static std::function<uint8_t(TwoWire&, bool)> transaction;
     inline static std::function<size_t(TwoWire&, size_t)> request;
     int sda = -1, scl = -1, begins = 0, ends = 0, failBegins = 0;
@@ -517,9 +617,16 @@ struct TwoWire {
     void beginTransmission(uint8_t addr) { address = addr; tx.clear(); }
     size_t write(uint8_t value) { tx.push_back(value); return 1; }
     size_t write(const uint8_t* bytes, size_t n) { tx.insert(tx.end(), bytes, bytes + n); return n; }
-    uint8_t endTransmission(bool stop = true) { return transaction ? transaction(*this, stop) : 0; }
+    uint8_t endTransmission(bool stop = true) {
+        auto it = devices.find(address);
+        if (it != devices.end() && it->second.onTx) return it->second.onTx(*this, stop);
+        return transaction ? transaction(*this, stop) : 0;
+    }
     size_t requestFrom(uint8_t addr, size_t n) {
-        address = addr; rx.clear(); rxAt = 0; return request ? request(*this, n) : 0;
+        address = addr; rx.clear(); rxAt = 0;
+        auto it = devices.find(addr);
+        if (it != devices.end() && it->second.onRx) return it->second.onRx(*this, n);
+        return request ? request(*this, n) : 0;
     }
     int read() { return rxAt < rx.size() ? rx[rxAt++] : -1; }
 };
@@ -559,7 +666,7 @@ struct XPowersAXP2101 {
     std::function<void(uint8_t)> onRegisterRead;
     std::map<uint8_t, unsigned> registerWriteCalls;
     std::map<uint8_t, unsigned> failRegisterWriteAt;
-    std::vector<std::pair<uint8_t, uint8_t>> registerWrites;
+    StubHistory<std::pair<uint8_t, uint8_t>> registerWrites;
     std::function<void(uint8_t, uint8_t)> onRegisterWrite;
     bool vbusNotIn = false; // STATUS2 bit 3, independently test library semantics
     bool failChargeDisable = false, failChargeEnable = false, failChargeRead = false;
@@ -653,7 +760,7 @@ struct XPowersAXP2101 {
     bool failSdVoltage = false, failSdEnable = false, failSdDisable = false;
     uint32_t bldo1OffMs = 0;
     TwoWire* bus = nullptr;
-    std::vector<std::string> operations;
+    StubHistory<std::string> operations;
     int beginCalls = 0, failBegins = 0;
     size_t beginRegisterWriteCount = 0;
     std::function<void()> onBegin;
@@ -808,23 +915,31 @@ struct HardwareSerial {
     std::string rx, tx;
     size_t rxPos = 0;
     std::function<void(HardwareSerial&)> onWrite;
+    std::function<void(HardwareSerial&)> onPoll;
+    std::function<void(const uint8_t*, size_t)> onTxBytes;
     HardwareSerial(int) {}
     int baud = 0, rxPin = -1, txPin = -1;
     int rxBufferSize = 256;
     void setRxBufferSize(int size) { rxBufferSize = size; }
     void begin(int b, int, int rx, int tx) { baud = b; rxPin = rx; txPin = tx; }
     int available() {
+        if (rxPos >= rx.size()) {
+            if (g_disableStubHistory || onPoll) { rx.clear(); rxPos = 0; }
+            if (onPoll) onPoll(*this);
+        }
         if (rxPos >= rx.size()) return 0;
         return (int)(rx.size() - rxPos);
     }
     int read() { return rxPos < rx.size() ? (uint8_t)rx[rxPos++] : -1; }
     size_t write(uint8_t c) {
-        tx.push_back((char)c);
+        if (!g_disableStubHistory) tx.push_back((char)c);
+        if (onTxBytes) onTxBytes(&c, 1);
         if (onWrite) onWrite(*this);
         return 1;
     }
     size_t write(const uint8_t* b, size_t n) {
-        tx.append((const char*)b, n);
+        if (!g_disableStubHistory) tx.append((const char*)b, n);
+        if (onTxBytes) onTxBytes(b, n);
         if (onWrite) onWrite(*this);
         return n;
     }
@@ -840,8 +955,14 @@ struct WiFiStub {
     int disconnectStatus = -1;  // optionally change status when the radio is shut down
     uint32_t scanDurationMs = 0;
     bool scanResultsAvailable = false;
+    std::function<int(WiFiStub&)> onScan;
+    std::function<void(WiFiStub&, const char*, const char*)> onBegin;
+    std::function<int(WiFiStub&)> onStatus;
+    std::function<void(WiFiStub&)> onDisconnect;
     int scanNetworks(bool, bool, bool, int) {
-        scans++; g_millis += scanDurationMs; scanResultsAvailable = true;
+        scans++; scanResultsAvailable = true;
+        if (onScan) return onScan(*this);
+        g_millis += scanDurationMs;
         return scanError < 0 ? scanError : (int)scanSsids.size();
     }
     void scanDelete() { scanDeletes++; scanResultsAvailable = false; }
@@ -854,10 +975,13 @@ struct WiFiStub {
         static uint8_t b[6]; return b;
     }
     void mode(int m) { currentMode = m; } void setAutoReconnect(bool) {}
-    void begin(const char*, const char*, int = 0, const uint8_t* = nullptr, bool = false) { joins++; }
-    int status() { return connectionStatus; }
+    void begin(const char* s, const char* p, int = 0, const uint8_t* = nullptr, bool = false) {
+        joins++; if (onBegin) onBegin(*this, s, p);
+    }
+    int status() { return onStatus ? onStatus(*this) : connectionStatus; }
     void disconnect(bool) {
         disconnects++;
+        if (onDisconnect) onDisconnect(*this);
         if (disconnectStatus >= 0) connectionStatus = disconnectStatus;
     }
 };
@@ -866,10 +990,11 @@ extern WiFiStub WiFi;
 // happened before the reset, without continuing into storage or tasks.
 struct Restarted {};
 inline int g_restarts = 0;
-struct ESPStub { void restart() { g_restarts++; throw Restarted{}; } };
+inline std::function<void()> g_restartHook;
+struct ESPStub { void restart() { g_restarts++; if (g_restartHook) g_restartHook(); throw Restarted{}; } };
 inline ESPStub ESP;
 inline uint32_t g_httpConnectMs = 0, g_httpWriteMs = 0, g_httpHeaderMs = 0, g_httpByteMs = 0;
-inline std::vector<uint32_t> g_httpConnectTimeouts, g_httpReadTimeouts;
+inline StubHistory<uint32_t> g_httpConnectTimeouts, g_httpReadTimeouts;
 struct WiFiClient : Stream {
     std::string response; size_t position = 0;
     uint32_t timeout = 5000, nextByte = 0; bool open = true;
@@ -880,7 +1005,7 @@ struct WiFiClient : Stream {
     }
     void setTimeout(uint32_t ms) { timeout = ms; }
     virtual uint8_t connected() { return open; }
-    void stop() { open = false; }
+    virtual void stop() { open = false; }
     int available() override { return position < response.size() && int32_t(g_millis - nextByte) >= 0 ? 1 : 0; }
     int read() override {
         if (!available()) return -1;
@@ -906,27 +1031,41 @@ struct WiFiClient : Stream {
 inline int g_httpCode = 200;
 inline int g_httpRequests = 0;
 inline std::string g_httpLastBody;
-inline std::vector<std::string> g_httpBodies;
+inline StubHistory<std::string> g_httpBodies;
 inline void (*g_httpHook)() = nullptr;
 inline std::function<void()> g_httpResponseHook;
 inline std::function<void()> g_httpTripReplyByteHook;
 inline std::string g_httpResponse;
 inline bool g_httpAutoAck = true;
 inline int g_httpDeclaredSize = -2;
-inline std::vector<std::string> g_httpUrls;
-inline std::vector<std::map<std::string, std::string>> g_httpHeaders;
+inline StubHistory<std::string> g_httpUrls;
+inline StubHistory<std::map<std::string, std::string>> g_httpHeaders;
+struct HTTPClient;
+struct HttpTransport {
+    virtual ~HttpTransport() = default;
+    virtual int sendRequest(HTTPClient& http, const char* method, Stream* body, size_t size) = 0;
+    virtual int getSize(HTTPClient& http) = 0;
+    virtual void end(HTTPClient& http) = 0;
+};
+inline HttpTransport* g_httpTransport = nullptr;
 struct HTTPClient {
     WiFiClient* client = nullptr; std::string url;
     uint32_t connectTimeout = 5000, readTimeout = 5000;
+    bool reuse = true;
+    int responseSize = -1;
     std::map<std::string, std::string> headers;
-    void begin(WiFiClient& c, const String& u) { client = &c; url = u.c_str(); }
+    void begin(WiFiClient& c, const String& u) { client = &c; url = u.c_str(); headers.clear(); responseSize = -1; }
     void addHeader(const char* key, const String& value) { headers[key] = value.c_str(); }
-    void setReuse(bool) {}
+    void setReuse(bool v) { reuse = v; }
     void setConnectTimeout(uint32_t ms) { connectTimeout = ms; }
     void setTimeout(uint16_t ms) { readTimeout = ms; g_httpReadTimeouts.push_back(ms); }
-    int getSize() { return g_httpDeclaredSize == -2 ? int(client->response.size()) : g_httpDeclaredSize; }
+    int getSize() {
+        if (g_httpTransport) return g_httpTransport->getSize(*this);
+        return g_httpDeclaredSize == -2 ? int(client->response.size()) : g_httpDeclaredSize;
+    }
     WiFiClient* getStreamPtr() { return client; }
-    int sendRequest(const char*, Stream* s, size_t size) {
+    int sendRequest(const char* method, Stream* s, size_t size) {
+        if (g_httpTransport) return g_httpTransport->sendRequest(*this, method, s, size);
         g_httpRequests++;
         g_httpLastBody.clear();
         bool events = url.find("/v1/device-events") != std::string::npos;
@@ -989,7 +1128,7 @@ struct HTTPClient {
         }
         return g_httpCode;
     }
-    void end() {}
+    void end() { if (g_httpTransport) g_httpTransport->end(*this); }
 };
 
 // Test-process runtime selection; never included in the device firmware.
