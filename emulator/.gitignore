@@ -1,0 +1,6 @@
+build/
+state/
+*.exe
+*.o
+__pycache__/
+*.pyc
