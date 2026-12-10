@@ -98,7 +98,7 @@ from common.settings import boolean, map_tiles, trusted_proxies, viewer_cookie_s
 from common.trip_publication import trip_publication_lock
 from common.trip_summary import distance_sides
 
-from common.diagnostics import CatalogError, load_catalog
+from common.diagnostics import CatalogError, is_device_retired, load_catalog, read_retired_devices
 from geocoding import Geocoder, GeocodeError
 from diagnostics_settings import DiagnosticsSettings, WARNING as SETTINGS_WARNING
 import trip_log
@@ -1732,10 +1732,14 @@ def read_diagnostics(page, code, severity):
         versions = db.execute("SELECT singleton, version FROM schema_version").fetchall()
         if [tuple(row) for row in versions] != [(1, 1)]:
             raise ValueError("unsupported diagnostics database schema version")
-        devices = []
+        retired = read_retired_devices(db)
+        devices, retired_devices = [], []
         for row in db.execute("SELECT * FROM devices ORDER BY device_id"):
             device = dict(row)
             device["contact_age"] = diagnostics_age(row["last_contact_at"], now)
+            if is_device_retired(row["last_contact_at"], retired.get(row["device_id"])):
+                retired_devices.append(device)
+                continue
             snapshot = json.loads(row["snapshot_json"]) if row["snapshot_json"] is not None else None
             if snapshot is not None and not isinstance(snapshot, dict):
                 raise ValueError("invalid diagnostics snapshot")
@@ -1783,8 +1787,8 @@ def read_diagnostics(page, code, severity):
                 device_time = fmt_date(stamp.isoformat())
             events.append({**event, **dict(row), "definition": diagnostics_definition(row["code"]),
                            "device_time": device_time})
-        return {"state": "normal", "devices": devices, "events": events,
-                "has_next": len(rows) > DIAGNOSTICS_PAGE_SIZE}
+        return {"state": "normal", "devices": devices, "retired_devices": retired_devices,
+                "events": events, "has_next": len(rows) > DIAGNOSTICS_PAGE_SIZE}
 
 
 # ---------------------------------------------------------------------
@@ -3317,7 +3321,10 @@ DEVICE_HEALTH_HTML = """
   .health-table td { vertical-align: top; overflow-wrap: anywhere; }
   .oled { white-space: pre-wrap; }
   .condition { border-bottom: 1px solid var(--border); padding: 8px 0; }
-  summary > h3 { display: inline; }
+  summary > h2, summary > h3 { display: inline; }
+  .retired-devices { margin: 16px 0; }
+  .retired-devices summary { cursor: pointer; }
+  .retired-devices h2 { font-size: 16px; }
   /* Snapshot: small label/value boxes, side by side when they fit, stacked on phones. */
   .snapshot { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
               gap: 10px; margin: 12px 0 18px; }
@@ -3401,7 +3408,16 @@ DEVICE_HEALTH_HTML = """
     {% if state_name in ('unknown', 'clear') %}</details>{% endif %}
     {% endfor %}
   </section>
-  {% else %}<p>No devices recorded yet.</p>{% endfor %}
+  {% else %}<p>{{ 'No active devices.' if retired_devices else 'No devices recorded yet.' }}</p>{% endfor %}
+  {% if retired_devices %}
+  <details class="retired-devices"><summary><h2>Retired devices ({{ retired_devices|length }})</h2></summary>
+    <ul>
+    {% for d in retired_devices %}
+      <li><b>{{ d.device_id }}</b> — Last server contact: {{ fmt_date(d.last_contact_at) }} ({{ d.contact_age }})</li>
+    {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
   <h2>Event history</h2>
   <form method="get" class="toolbar">
     <div><label for="code">Code (digits, e.g. 4005)</label>

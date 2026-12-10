@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from common.diagnostics import validate_device_id
-from shared import condition_states
+from shared import condition_states, device_retired
 import settings_rules
 
 
@@ -111,7 +111,10 @@ class MetricsSnapshot:
             if resolved_at is not None:
                 counts["resolved"] += 1
 
+        retired_ids = {device.get("device_id") for device in devices if device_retired(device)}
         for device in devices:
+            if device_retired(device):
+                continue
             device_id = device.get("device_id")
             if not isinstance(device_id, str) or device.get("device_id_valid") is False:
                 continue
@@ -147,7 +150,8 @@ class MetricsSnapshot:
                                                  ("symbol", definition["symbol"]),
                                                  ("severity", definition["severity"])), str(value)))
 
-        known = {(device, code) for device, codes in known_conditions.items() for code in codes}
+        known = {(device, code) for device, codes in known_conditions.items()
+                 if device not in retired_ids for code in codes}
         conditions = condition_states(devices, known, now, self.stale_seconds)
 
         family("mileage_tracker_last_contact_age_seconds", "Seconds since the last accepted server contact.",

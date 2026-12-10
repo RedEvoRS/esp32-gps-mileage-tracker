@@ -206,7 +206,7 @@ class PrometheusEndpointTests(unittest.TestCase):
 
     def test_compose_publishes_metrics_only_on_bind_addr(self):
         compose = (SERVER / "docker-compose.yml").read_text(encoding="utf-8")
-        self.assertRegex(compose, r'"\$\{BIND_ADDR:-0\.0\.0\.0\}:8093:8093"')
+        self.assertRegex(compose, r'"\$\{BIND_ADDR:-0\.0\.0\.0\}:\$\{MONITOR_PORT:-8093\}:8093"')
 
 
 class MonitorTests(unittest.TestCase):

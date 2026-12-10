@@ -176,7 +176,8 @@ concerns handled by `mileage-viewer`, which reads these files independently.
     │   ├── requirements.txt   # Complete dependency lock with hashes
     │   ├── app.py             # GPX uploads + device-event endpoint (Flask)
     │   ├── diag_store.py      # Diagnostics transactions and ordered health
-    │   └── reset_high_water.py # Admin recovery for a device's snapshot high-water (see DIAGNOSTICS.md)
+    │   ├── reset_high_water.py # Admin recovery for a device's snapshot high-water (see DIAGNOSTICS.md)
+    │   └── retire_device.py   # Admin CLI to retire/unretire an old device ID (see DIAGNOSTICS.md)
     └── mileage-viewer/
         ├── Dockerfile
         ├── requirements.in
@@ -665,6 +666,74 @@ and its `COMMIT` using the
 a fresh GitHub source download). Then rebuild **on the server**, from this folder:
 
     SERVER_VERSION="$(python3 stamp_version.py)" BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker compose up -d --build
+
+## Run a test server beside production
+
+If you have a second tracker board for bench or road tests, run a separate
+test server in its own folder on the same host so test trips never enter the
+production mileage log. The test stack runs only `mileage-ingest` and
+`mileage-viewer` by hand with `docker compose` — no `install.sh`, monitor,
+ntfy, backups, firmware builder, systemd units or cron entries.
+
+Docker Compose scopes named volumes (`viewer-db`, `ingest-settings`) and the
+default network by project folder name, so copying `server/` into a second
+folder keeps its containers, volumes and `./data` completely separate from
+production.
+
+1. Copy `server/` to a new folder (for example `~/mileage-tracker-test`),
+   change into it, and create its `data/` folder owned by UID 1000:
+
+   ```bash
+   mkdir -p data
+   chmod 700 data
+   id -u                       # if this isn't 1000:
+   sudo chown 1000:1000 data
+   ```
+
+2. Create `.env` from `.env.example` (`chmod 600 .env`). Generate a
+   **different** `INGEST_AUTH_TOKEN` (`openssl rand -hex 32`), set `BIND_ADDR`
+   to `<host>` and `DISPLAY_TZ` to your IANA timezone, and set distinct
+   container names and host ports so they do not clash with production
+   (8090/8091):
+
+   ```ini
+   INGEST_AUTH_TOKEN=<new-random-hex-token>
+   BIND_ADDR=<host>
+   DISPLAY_TZ=America/Chicago
+   INGEST_CONTAINER_NAME=mileage-ingest-test
+   VIEWER_CONTAINER_NAME=mileage-viewer-test
+   INGEST_PORT=8094
+   VIEWER_PORT=8095
+   ```
+
+3. Create `viewer.env` from `viewer.env.example` (`chmod 600 viewer.env`) with
+   a viewer admin login, single-quoted password hash and `VIEWER_SECRET_KEY`,
+   following [Viewer Login](#viewer-login).
+
+4. Build and start only the two default services (do not pass `--profile`):
+
+   ```bash
+   SERVER_VERSION="$(python3 stamp_version.py)" BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker compose up -d --build
+   ```
+
+   Check `http://<host>:8094/health` and open the test viewer at
+   `http://<host>:8095/`.
+
+5. Point the test board at the test server in
+   `firmware/04_trip_logger/secrets.h`: set `SERVER_HOST` to `<host>`,
+   `SERVER_PORT` to `8094`, `AUTH_TOKEN` to the test stack's
+   `INGEST_AUTH_TOKEN`, and give the board its own `DEVICE_ID` (for example
+   `bench-01`) so it is distinct from the production tracker.
+
+6. Stop or remove the test stack from the test folder when you are done:
+
+   ```bash
+   docker compose down         # stops and removes test containers; keeps ./data and volumes
+   docker compose down -v      # also removes the test stack's named volumes (leaves ./data)
+   ```
+
+   Delete the test folder afterwards if you no longer need its `./data`.
+   Production containers, volumes, backups and data are untouched.
 
 ## Inspecting Your Trip Data
 
@@ -1954,10 +2023,10 @@ a letter/digit. Bodies are capped at 32 KiB even for chunked requests.
 
 To check that diagnostics work, look at **Device health** in the viewer after
 the tracker's first real upload; it lists the device and its latest snapshot.
-Don't test with a hand-made request. Any new `X-Device-Id` creates a device
-that cannot be removed later, and with the optional monitor on it would
-eventually raise a "no contact for seven days" alert for a tracker that doesn't
-exist. Using your real device ID is no safer: a made-up `status_sequence` would
+Don't test with a hand-made request. Any new `X-Device-Id` registers a device
+that with the optional monitor on would eventually raise a "no contact for
+seven days" alert unless retired with `retire_device.py` (see
+[Retiring an old device ID](../DIAGNOSTICS.md#retiring-an-old-device-id)). Using your real device ID is no safer: a made-up `status_sequence` would
 set that device's snapshot high-water and interfere with the one-time
 diagnostics enrollment (see [DIAGNOSTICS.md](../DIAGNOSTICS.md)).
 

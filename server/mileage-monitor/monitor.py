@@ -29,7 +29,9 @@ for import_root in (Path(__file__).resolve().parent.parent, Path(__file__).resol
 
 from common.version import server_version
 
-from common.diagnostics import CatalogError, load_catalog, validate_device_id, validate_request  # noqa: E402
+from common.diagnostics import (  # noqa: E402
+    CatalogError, load_catalog, read_retired_devices, validate_device_id, validate_request,
+)
 
 import gelf  # noqa: E402
 import loki as loki_module  # noqa: E402
@@ -134,6 +136,7 @@ def read_devices(path, catalog):
         versions = db.execute("SELECT singleton, version FROM schema_version").fetchall()
         if [tuple(row) for row in versions] != [(1, 1)]:
             raise ValueError("unsupported diagnostics database schema version")
+        retired = read_retired_devices(db)
         devices = []
         for row in db.execute("SELECT device_id,last_contact_at,status_sequence,snapshot_json,"
                               "snapshot_received_at FROM devices ORDER BY device_id"):
@@ -142,6 +145,8 @@ def read_devices(path, catalog):
             device["snapshot"] = None
             device["conditions"] = {}
             device["device_id_valid"] = False
+            retired_row = retired.get(device["device_id"])
+            device["retired_contact_at"] = retired_row["last_contact_at"] if retired_row else None
             try:
                 validate_device_id(device["device_id"])
                 device["device_id_valid"] = True
@@ -295,12 +300,19 @@ class Monitor:
     @staticmethod
     def _warn_snapshots(db, devices):
         for device in devices:
+            if shared.device_retired(device):
+                continue
             error = device.get("snapshot_error")
             if error and db.execute("INSERT OR IGNORE INTO snapshot_warnings VALUES (?,?)",
                                     (str(device["device_id"]), str(device["status_sequence"]))).rowcount:
                 LOG.warning("Device snapshot unavailable (%s); conditions unknown", error)
 
     def _reconcile(self, db, devices, now):
+        # Quietly close open episodes for retired devices without a resolution notice.
+        for device in devices:
+            if shared.device_retired(device):
+                db.execute("DELETE FROM episodes WHERE device=? AND resolved_at IS NULL",
+                           (device["device_id"],))
         # Reset eligibility on unknown/stale input, but preserve sent history.
         previous = {tuple(row[:3]): row[3] for row in db.execute(
             "SELECT device,code,episode,eligible_since FROM episodes WHERE state='active'")}

@@ -331,8 +331,11 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   on USB with a bench build that hangs the card mount: two resets 120 s apart,
   the retained RTC record survived both, and the third boot used LittleFS and
   reported E1003/E4001. A USB reset kept the skip; a loop reset did not count.
-  No-storage mode, a real power-on clearing the latch and slow-boot timings
-  are unverified. The network task remains unenrolled.
+  No-storage mode (two hangs in a non-card stage; a USB reset kept it) and a
+  real power-on clearing either latch were bench-checked 2026-11-22 (UTC).
+  Startup with many queued trips was not timed; it is bounded by design, since
+  trip scans feed per entry, file and block and the card FAT check stops at
+  20 s. The network task remains unenrolled.
   The existing loop watchdog and pause were bench-checked
   2026-11-10 (UTC) on USB with no battery: a deliberately blocked loop was
   reset after 60 s, rebooted, carried on and reported E1003; the loop pause

@@ -43,12 +43,12 @@ services:
       dockerfile: mileage-ingest/Dockerfile
       args:
         SERVER_VERSION: ${SERVER_VERSION:-unversioned}
-    container_name: mileage-ingest
+    container_name: ${INGEST_CONTAINER_NAME:-mileage-ingest}
     restart: ${RESTART_POLICY:-unless-stopped}
 
-    # Host port 8090 maps to container port 8090, on BIND_ADDR only.
+    # Host port (default 8090) maps to container port 8090, on BIND_ADDR only.
     ports:
-      - "${BIND_ADDR:-0.0.0.0}:8090:8090"
+      - "${BIND_ADDR:-0.0.0.0}:${INGEST_PORT:-8090}:8090"
 
     # The ./data directory on the host gets mounted into the container
     # at /data, which is where the app writes trip files. This means
@@ -91,13 +91,13 @@ services:
       dockerfile: mileage-viewer/Dockerfile
       args:
         SERVER_VERSION: ${SERVER_VERSION:-unversioned}
-    container_name: mileage-viewer
+    container_name: ${VIEWER_CONTAINER_NAME:-mileage-viewer}
     restart: ${RESTART_POLICY:-unless-stopped}
 
     # Override only the viewer's host address for a reverse proxy.
     ports:
       - target: 8091
-        published: "8091"
+        published: "${VIEWER_PORT:-8091}"
         host_ip: "${VIEWER_BIND_ADDR:-${BIND_ADDR:-0.0.0.0}}"
 
     volumes:
@@ -161,7 +161,7 @@ services:
     env_file:
       - ${MONITOR_ENV_FILE:-./monitor.env.example}
     ports:
-      - "${BIND_ADDR:-0.0.0.0}:8093:8093"
+      - "${BIND_ADDR:-0.0.0.0}:${MONITOR_PORT:-8093}:8093"
     depends_on:
       - mileage-ingest
 
@@ -182,7 +182,7 @@ services:
     command: ["serve"]
     restart: ${RESTART_POLICY:-unless-stopped}
     ports:
-      - "${BIND_ADDR:-0.0.0.0}:8092:80"
+      - "${BIND_ADDR:-0.0.0.0}:${NTFY_PORT:-8092}:80"
     volumes:
       - ./ntfy/server.yml:/etc/ntfy/server.yml:ro
       - ntfy-state:/var/lib/ntfy

@@ -18,6 +18,7 @@ mileage-ingest/**
 !mileage-ingest/app.py
 !mileage-ingest/diag_store.py
 !mileage-ingest/reset_high_water.py
+!mileage-ingest/retire_device.py
 !mileage-viewer/
 mileage-viewer/**
 !mileage-viewer/Dockerfile

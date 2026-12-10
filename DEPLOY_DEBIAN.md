@@ -2223,8 +2223,18 @@ It resolves on genuinely newer contact. Parking away from WiFi can cause it.
 After 24 hours without contact, the tracker tries a heartbeat during existing
 awake opportunities, with no extra wake-ups. It cannot send while switched off
 or away from WiFi, so a parked tracker can still trigger this notification.
-The monitor does not wake the tracker. Retiring an obsolete identity needs a
-future explicit policy; all devices remain watched.
+The monitor does not wake the tracker. All active devices remain watched. To
+retire an old device ID you no longer use (so it leaves the main Device health
+list and stops raising E7001 silence alerts or silent exports while keeping its
+event history), run from `~/mileage-tracker`:
+
+```bash
+docker compose exec mileage-ingest python /app/retire_device.py retire '<device-id>'
+```
+
+Use `unretire '<device-id>'` or `list` with the same script; any new contact
+from a retired ID makes it active again automatically. See
+[Retiring an old device ID](DIAGNOSTICS.md#retiring-an-old-device-id).
 
 All monitor outputs use the same current-condition rule. Faults need a
 snapshot at most **24 hours** old (including exactly 24 hours); GPX contact
