@@ -1,8 +1,9 @@
 """Builder safety and output contract; no Docker or third-party modules needed."""
 
 import hashlib
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -388,6 +389,10 @@ class FirmwareBuilderTerminalTests(unittest.TestCase):
         self.assertIn("example-é".encode(), transcript)
         result, _ = self.run_prompt(False, b"\n", "example-default")
         self.assertEqual(result.get("answer"), "example-default")
+        result, transcript = self.run_prompt(False, b"\n", "")
+        self.assertEqual(result.get("answer"), "")
+        self.assertIn(b"Test prompt: ", transcript)
+        self.assertNotIn(b"[", transcript)
 
     def test_ask_secret_has_no_echo_on_real_terminal(self):
         result, transcript = self.run_prompt(True, b"example-password\n")
@@ -529,6 +534,91 @@ class FirmwareBuilderTests(unittest.TestCase):
                     expected = dict(self.settings, ntp_server_1=optional.get("TRACKER_NTP_SERVER_1", ""),
                                     ntp_server_2=optional.get("TRACKER_NTP_SERVER_2", ""))
                     self.assertEqual((private / "normal.h").read_text(), builder.secrets_header(expected))
+
+    def _configure_dirs(self, name="cfg"):
+        install, private = self.root / (name + "-install"), self.root / (name + "-private")
+        sketch = install / "firmware-src/firmware/04_trip_logger/04_trip_logger.ino"
+        sketch.parent.mkdir(parents=True)
+        sketch.write_text("// fake sketch\n")
+        private.mkdir()
+        (install / ".env").write_text("BIND_ADDR=tracker.example\nINGEST_AUTH_TOKEN=" + "a" * 64 + "\n")
+        return install, private
+
+    def test_configure_board_name_prompt_has_plain_label_and_no_default(self):
+        install, private = self._configure_dirs("prompt")
+        answers = ["yes", self.settings["ssid"], self.settings["password"], "", "car-01", "tracker.example", "8090"]
+        with redirect_stdout(io.StringIO()), \
+                patch.object(builder, "ask", side_effect=answers) as ask:
+            builder.configure(install, private, False)
+        prompt, default, secret = ask.call_args_list[4].args
+        self.assertEqual(default, "")
+        self.assertFalse(secret)
+        self.assertNotIn("tbeam-01", prompt)
+        self.assertNotIn("DEVICE_ID", prompt)
+        lowered = prompt.lower()
+        for expected in ("board name", "status card", "device health", "lowercase", "digits", "32"):
+            self.assertIn(expected, lowered)
+        # Other prompts keep their existing defaults.
+        self.assertEqual(ask.call_args_list[5].args[1], "tracker.example")
+        self.assertEqual(ask.call_args_list[6].args[1], "8090")
+
+    def test_configure_interactive_board_name_reasks_on_empty_and_invalid(self):
+        install, private = self._configure_dirs("reask")
+        rejected = ["", "   ", "MyCar", "-bad", "_bad", "a" * 33]
+        answers = ["yes", self.settings["ssid"], self.settings["password"], "",
+                   *rejected, "car-01", "tracker.example", "8090"]
+        output = io.StringIO()
+        with redirect_stdout(output), \
+                patch.object(builder, "ask", side_effect=answers) as ask:
+            builder.configure(install, private, False)
+        self.assertEqual(ask.call_count, len(answers))
+        board_calls = ask.call_args_list[4:4 + len(rejected) + 1]
+        self.assertEqual(len(board_calls), len(rejected) + 1)
+        for call in board_calls:
+            self.assertEqual(call.args[1], "")
+            self.assertNotIn("tbeam-01", call.args[0])
+        self.assertEqual(builder.read_json(private / "plan.json"), {"device_id": "car-01"})
+        expected = dict(self.settings, device_id="car-01")
+        self.assertEqual((private / "normal.h").read_text(), builder.secrets_header(expected))
+        text = output.getvalue()
+        self.assertEqual(text.lower().count("board name is required"), 1)
+        self.assertEqual(text.lower().count("invalid board name"), len(rejected) - 1)
+        for secret_candidate in ("MyCar", "-bad", "_bad", "a" * 33):
+            self.assertNotIn(secret_candidate, text)
+
+        # EOF on retry stops cleanly instead of looping.
+        install_eof, private_eof = self._configure_dirs("eof")
+        eof_answers = ["yes", self.settings["ssid"], self.settings["password"], "", "",
+                       ValueError("Terminal input ended")]
+        with redirect_stdout(io.StringIO()), \
+                patch.object(builder, "ask", side_effect=eof_answers), \
+                self.assertRaisesRegex(ValueError, "Terminal input ended"):
+            builder.configure(install_eof, private_eof, False)
+
+    def test_configure_noninteractive_missing_or_invalid_device_id_fails(self):
+        base = dict(TRACKER_ACCEPT_DOWNLOAD="yes", TRACKER_WIFI_SSID=self.settings["ssid"],
+                    TRACKER_WIFI_PASSWORD=self.settings["password"], TRACKER_SERVER_HOST="tracker.example")
+        install, private = self._configure_dirs("ni-missing")
+        with redirect_stdout(io.StringIO()), \
+                patch.dict(os.environ, base, clear=True), \
+                patch.object(builder, "ask") as ask, \
+                self.assertRaisesRegex(ValueError, "Missing required environment variable TRACKER_DEVICE_ID"):
+            builder.configure(install, private, True)
+        self.assertEqual(ask.call_count, 0)
+        self.assertFalse((private / "normal.h").exists())
+        self.assertFalse((private / "plan.json").exists())
+
+        for bad in ("", "MyCar", "-abc", "a" * 33):
+            install_bad, private_bad = self._configure_dirs("ni-bad-" + str(len(bad)) + "-" + (bad[:1] or "empty"))
+            env = dict(base, TRACKER_DEVICE_ID=bad)
+            with self.subTest(bad=bad), redirect_stdout(io.StringIO()), \
+                    patch.dict(os.environ, env, clear=True), \
+                    patch.object(builder, "ask") as ask, \
+                    self.assertRaisesRegex(ValueError, "DEVICE_ID must match"):
+                builder.configure(install_bad, private_bad, True)
+            self.assertEqual(ask.call_count, 0)
+            self.assertFalse((private_bad / "normal.h").exists())
+            self.assertFalse((private_bad / "plan.json").exists())
 
     def test_env_is_data_never_shell(self):
         path = self.root / ".env"

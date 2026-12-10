@@ -177,7 +177,9 @@ def configure(install, private, noninteractive):
             ("ssid", "TRACKER_WIFI_SSID", "2.4 GHz WiFi SSID", "", False),
             ("password", "TRACKER_WIFI_PASSWORD", "WiFi password (empty for open network)", "", True),
             ("bssid", "TRACKER_WIFI_BSSID", "Optional router BSSID (empty to skip)", "", False),
-            ("device_id", "TRACKER_DEVICE_ID", "DEVICE_ID", "tbeam-01", False),
+            ("device_id", "TRACKER_DEVICE_ID",
+             "Board name (shown on the status card and in Device health; lowercase letters, digits, - and _, up to 32)",
+             "", False),
             ("host", "TRACKER_SERVER_HOST", "Confirm server LAN host", host, False),
             ("port", "TRACKER_SERVER_PORT", "Server ingest port", "8090", False)):
         if noninteractive:
@@ -186,7 +188,15 @@ def configure(install, private, noninteractive):
                 raise ValueError(f"Missing required environment variable {env}")
             settings[key] = os.environ.get(env, default)
         else:
-            settings[key] = ask(prompt, default, secret)
+            value = ask(prompt, default, secret)
+            if key == "device_id":
+                while not DEVICE.fullmatch(value):
+                    if not value:
+                        print("Board name is required (no default).", flush=True)
+                    else:
+                        print("Invalid board name: use 1-32 lowercase letters, digits, - or _, starting with a lowercase letter or digit.", flush=True)
+                    value = ask(prompt, default, secret)
+            settings[key] = value
     # Advanced settings are environment-only in both modes; no extra prompts.
     for key in ("ntp_server_1", "ntp_server_2"):
         settings[key] = os.environ.get("TRACKER_" + key.upper(), "")

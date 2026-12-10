@@ -41,7 +41,7 @@ contact services outside it:
 
 ## Where it's at
 
-**Current versions:** firmware **v1.13** · server **v1.29**
+**Current versions:** firmware **v1.13** · server **v1.30**
 
 The tracker and server have been in daily use since **v1.00**. The firmware side is mostly completed and most of the work now is going into the server side of things. Later fixes
 are listed on the
@@ -310,7 +310,7 @@ build asks before downloading a **toolchain of about 1.8 GB** (2.7 GB once
 installed); later builds reuse it. It asks for:
 
 - your WiFi settings
-- a name for the board (`DEVICE_ID`, default `tbeam-01`)
+- a name for the board (no default; shown on the status card and in Device health; 1–32 lowercase letters, digits, `-` or `_`, starting with a lowercase letter or digit)
 - the server address and port (default 8090)
 
 It reads the upload token from the server's `.env` itself. If the server has
