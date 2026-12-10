@@ -14,6 +14,7 @@ static const uint8_t u8g2_font_5x8_tf[] = {0};
 static const uint8_t u8g2_font_logisoso26_tr[] = {1};
 static const uint8_t u8g2_font_helvB14_tr[] = {2};
 static const uint8_t u8g2_font_logisoso38_tr[] = {3};
+static const uint8_t u8g2_font_helvB08_tr[] = {4};
 struct U8G2_SH1106_128X64_NONAME_F_HW_I2C {
     u8x8_t bus;
     unsigned sleeps = 0, wakes = 0, frames = 0;

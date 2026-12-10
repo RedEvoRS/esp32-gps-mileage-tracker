@@ -1,6 +1,7 @@
 // Pure pixel layout, using glyph metrics extracted from the pinned U8g2 fonts.
 #pragma once
 #include <cstdio>
+#include <cstring>
 #include "display_model.h"
 #include "display_font_metrics.h"
 
@@ -31,12 +32,39 @@ inline Bounds textBounds(Font font, const char* text) {
 struct Text {
     Font font = Font::Codes;
     int x = 0, baseline = 0;
-    char value[24] = {};
+    char value[kMaxDeviceId + 4] = {};
 };
 struct Layout {
-    Text text[1 + kCodeSlots] = {};
+    Text text[2 + kCodeSlots] = {};
     unsigned count = 0, overflow = 0;
 };
+inline bool formatDeviceId(Text& text, const char* deviceId) {
+    if (!deviceId || !deviceId[0]) return false;
+    char clean[kMaxDeviceId + 1] = {};
+    size_t len = 0;
+    for (; len < kMaxDeviceId && deviceId[len]; ++len) {
+        char ch = deviceId[len];
+        bool valid = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+                     ch == '-' || ch == '_';
+        clean[len] = valid ? ch : '?';
+    }
+    clean[len] = '\0';
+    text.font = Font::Device;
+    constexpr int kMaxWidth = kPanelWidth - 2 * kMargin;
+    auto bounds = textBounds(text.font, clean);
+    if (bounds.right - bounds.left <= kMaxWidth) {
+        std::memcpy(text.value, clean, len + 1);
+        return true;
+    }
+    for (size_t prefix = len - 1; prefix > 0; --prefix) {
+        std::memcpy(text.value, clean, prefix);
+        std::memcpy(text.value + prefix, "...", 4);
+        bounds = textBounds(text.font, text.value);
+        if (bounds.right - bounds.left <= kMaxWidth) return true;
+    }
+    std::memcpy(text.value, "...", 4);
+    return true;
+}
 inline void centre(Text& text, int left, int width) {
     auto bounds = textBounds(text.font, text.value);
     text.x = left + (width - (bounds.right - bounds.left)) / 2 - bounds.left;
@@ -62,8 +90,8 @@ inline Layout layout(const Output& out) {
         }
         return result;
     }
-    auto& heading = result.text[result.count++];
     if (out.card == Card::ErrorCard) {
+        auto& heading = result.text[result.count++];
         heading.font = Font::Error;
         std::snprintf(heading.value, sizeof heading.value, "E%04u", unsigned(out.errorCode));
         // Protocol codes have four digits; preserve larger defensive inputs too.
@@ -74,13 +102,19 @@ inline Layout layout(const Output& out) {
         centre(heading, 0, kPanelWidth);
         return result;
     }
-    heading.font = Font::Sats;
+    if (formatDeviceId(result.text[result.count], out.deviceId)) {
+        auto& device = result.text[result.count++];
+        device.baseline = 10; // worst helvB08_tr ink y=2..11 (exclusive bottom 12)
+        centre(device, 0, kPanelWidth);
+    }
+    auto& heading = result.text[result.count++];
+    heading.font = Font::Codes;
     if (out.heard < 0) std::snprintf(heading.value, sizeof heading.value, "Sats: --");
     else std::snprintf(heading.value, sizeof heading.value, "Sats: %d", out.heard);
-    // GSV can represent more than 99: retain the value with the smaller font.
+    // Preserve arbitrarily large defensive heard counts with the smaller font.
     auto bounds = textBounds(heading.font, heading.value);
-    if (bounds.right - bounds.left > kPanelWidth - 2*kMargin) heading.font = Font::Codes;
-    heading.baseline = 29; // worst sats ink y=2..29 (exclusive bottom 30)
+    if (bounds.right - bounds.left > kPanelWidth - 2*kMargin) heading.font = Font::Device;
+    heading.baseline = 28; // helvB14_tr ink y=14..27 (exclusive bottom 28)
     centre(heading, 0, kPanelWidth);
     if (!out.codeCount) {
         auto& ok = result.text[result.count++];

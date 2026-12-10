@@ -1983,12 +1983,12 @@ The screen is a brief aid; the server history remains the durable fault record.
 
 #### Production fonts and pixel layout
 
-U8g2 **2.36.18** supplies all three `_tr` fonts, including upper/lower case,
-digits, `:`, `+`, `-` and `OK`. `display_font_metrics.h` records actual bitmap
-bounds, offsets and advances decoded from the installed `u8g2_fonts.c` by
-`firmware/host_test/check_display_fonts.py`. The model contains structured
-content; the pure `production_display_layout.h` computes positions from
-these metrics, and the adapter draws using baseline coordinates.
+U8g2 **2.36.18** supplies all four `_tr` fonts, including upper/lower case,
+digits, `:`, `+`, `-`, `_`, `.`, `?` and `OK`. `display_font_metrics.h` records
+actual bitmap bounds, offsets and advances decoded from the installed
+`u8g2_fonts.c` by `firmware/host_test/check_display_fonts.py`. The model
+contains structured content; the pure `production_display_layout.h` computes
+positions from these metrics, and the adapter draws using baseline coordinates.
 
 The 128x64 panel keeps at least **2 pixels of margin** on every edge.
 Ink ranges below use `[left,right)` and `[top,bottom)`: right/bottom are
@@ -1996,15 +1996,18 @@ exclusive, so width/height are the difference of the bounds. Baselines are U8g2
 draw coordinates. Horizontal centring uses actual ink bounds, including
 glyph offsets, rather than nominal font sizes or character counts.
 
-- **Sats: `u8g2_font_logisoso26_tr`.** `Sats: 99` advances 123 pixels;
-  its ink is 119x27. Origin `(2,29)` gives ink x=[4,123), y=[2,29).
-  The `3` glyph extends one pixel below baseline, so `Sats: 33` occupies
-  y=[2,30). Digits advance 17, `S` 17, `a` 19, `t` 10, `s` 16,
-  colon 10 and space 17 pixels. `Sats: --` advances 121 pixels and fits.
-  The next logisoso size, 28, has 125 pixels of ink for `Sats: 99`,
-  exceeding the 124-pixel inner width. Heard counts above 99 retain their
-  numeric value using the smaller `helvB14_tr` font when needed.
-- **No faults or one code:** the lower line also uses `logisoso26_tr`,
+- **Device ID: `u8g2_font_helvB08_tr`.** Centred on the top status-card row at
+  baseline 10, placing ink in `y=[2,10)` (or `y=[2,12)` with descenders
+  `g`, `j`, `p`, `q`, `y`, `_`). Valid 1–32-character IDs matching
+  `[a-z0-9][a-z0-9_-]{0,31}` fit as-is when their ink width is at most 124
+  pixels; longer IDs truncate to the longest prefix plus `...` that fits within
+  the 2-pixel margins.
+- **Sats: `u8g2_font_helvB14_tr`.** Baseline 28 places ink in `y=[14,28)`,
+  keeping at least 2 blank pixels below the device-ID row and 4 blank pixels
+  above a two-row fault grid. `Sats: 99` advances 72 pixels (70x14 ink);
+  `Sats: --` and three-digit counts (`Sats: 255`, 82-pixel advance, 80x14 ink)
+  fit directly, with `helvB08_tr` as a defensive fallback for larger integers.
+- **No faults or one code:** the lower line uses `logisoso26_tr`,
   baseline 61, centred across the panel. `OK` has 34-pixel advance and
   30x26 ink at origin `(47,61)` (ink x=[49,79), y=[35,61)).
   `E9999` advances 85 pixels with 81x26 ink; digit `3` can extend the bottom bound to 62 (last occupied y=61).

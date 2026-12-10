@@ -6,6 +6,7 @@ static constexpr unsigned kExpectedDurationMs = DISPLAY_CARD_MS;
 #include "display_model.h"
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 using namespace display;
 static_assert(DisplayModel::kDurationMs == kExpectedDurationMs,
               "card duration must use the 30 s default or the build override");
@@ -228,7 +229,22 @@ int main() {
     auto card = errorCard(6999);
     assert(card.errorCode == 6999 && !card.codeCount); ++cases;
     card = statusCard(12, nullptr, 0);
-    assert(card.heard == 12 && !card.codeCount && !card.errorCode); ++cases;
+    assert(card.heard == 12 && !card.codeCount && !card.errorCode && !card.deviceId[0]); ++cases;
+    card = statusCard(12, nullptr, 0, "car-01");
+    assert(!std::strcmp(card.deviceId, "car-01"));
+    const char* overlong = "a123456789012345678901234567890123456789";
+    card = statusCard(12, nullptr, 0, overlong);
+    assert(std::strlen(card.deviceId) == kMaxDeviceId);
+    assert(!std::strncmp(card.deviceId, overlong, kMaxDeviceId));
+    model = DisplayModel{}; in = {}; in.deviceId = "bench-01";
+    assert(!std::strcmp(model.update(in).deviceId, "bench-01"));
+    in.now += 100; in.heard = 5;
+    assert(!std::strcmp(model.update(in).deviceId, "bench-01") && model.update(in).heard == 5);
+    in.usbPowerRequest = true;
+    assert(model.update(in).card == Card::UsbPowerCard && !model.update(in).deviceId[0]);
+    in.usbPowerRequest = false; in.userRequest = true;
+    assert(model.update(in).card == Card::StatusCard && !std::strcmp(model.update(in).deviceId, "bench-01"));
+    ++cases;
     Condition many[64];
     for (unsigned i = 0; i < 64; ++i) many[i] = {uint16_t(6100+i), i+1, 0};
     card = statusCard(-1, many, 64);

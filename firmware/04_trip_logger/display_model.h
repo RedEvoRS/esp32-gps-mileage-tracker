@@ -20,6 +20,7 @@ inline Motion motion(bool vbusLost, bool idle, bool tripMoving,
     return Motion::Unknown;
 }
 enum class Card { Blank, StatusCard, ErrorCard, UsbPowerCard, SwitchingOffCard };
+constexpr size_t kMaxDeviceId = 32;
 struct Condition {
     uint16_t code = 0;
     uint64_t episode = 0; // accepted raise sequence; zero means inactive/unknown
@@ -33,6 +34,7 @@ struct Output {
     uint16_t codes[64] = {}; // unique, severity-ordered active warnings and above
     size_t codeCount = 0;
     uint16_t errorCode = 0;
+    char deviceId[kMaxDeviceId + 1] = {};
 };
 inline unsigned rank(uint16_t code) {
     auto entry = diagnostics::find(code);
@@ -52,9 +54,18 @@ inline Output usbPowerCard() {
     Output out; out.card = Card::UsbPowerCard; out.powered = true;
     return out;
 }
-inline Output statusCard(int heard, const Condition* conditions, size_t count) {
+inline Output statusCard(int heard, const Condition* conditions, size_t count,
+                         const char* deviceId = nullptr) {
     Output out; out.card = Card::StatusCard; out.powered = true;
     out.heard = heard;
+    if (deviceId) {
+        size_t len = 0;
+        while (len < kMaxDeviceId && deviceId[len]) {
+            out.deviceId[len] = deviceId[len];
+            ++len;
+        }
+        out.deviceId[len] = '\0';
+    }
     auto& codes = out.codes;
     auto& used = out.codeCount;
     for (size_t i = 0; i < count && used < 64; ++i) {
@@ -90,6 +101,7 @@ public:
         int heard = -1;
         const Condition* conditions = nullptr;
         size_t count = 0;
+        const char* deviceId = nullptr;
     };
     const Output& update(const Input& in) {
         if (in.shutdown) { out_ = {}; return out_; }
@@ -133,7 +145,7 @@ public:
             if (out_.card == Card::ErrorCard) interruptedError_ = out_.errorCode;
             show(usbPowerCard(), in.now); userCard_ = true;
         } else if (in.userRequest) {
-            show(statusCard(in.heard, in.conditions, in.count), in.now); userCard_ = true;
+            show(statusCard(in.heard, in.conditions, in.count, in.deviceId), in.now); userCard_ = true;
             if (in.motion == Motion::Parked) pendingStatus_ = false;
         } else if ((interruptedError_ || queued_) && out_.card != Card::ErrorCard && !(out_.powered && userCard_)) {
             if (interruptedError_) {
@@ -146,12 +158,12 @@ public:
         } else if (!in.suspended && ((boot && in.motion != Motion::Moving) ||
                    (pendingStatus_ && in.motion == Motion::Parked)) &&
                    (!out_.powered || (in.tripFinalized && out_.card == Card::StatusCard))) {
-            show(statusCard(in.heard, in.conditions, in.count), in.now);
+            show(statusCard(in.heard, in.conditions, in.count, in.deviceId), in.now);
             pendingStatus_ = false; userCard_ = false;
         }
         if (out_.card == Card::StatusCard) {
             uint32_t until = out_.until;
-            out_ = statusCard(in.heard, in.conditions, in.count);
+            out_ = statusCard(in.heard, in.conditions, in.count, in.deviceId);
             out_.until = until; // refresh content without restarting the interval
         }
         return out_;

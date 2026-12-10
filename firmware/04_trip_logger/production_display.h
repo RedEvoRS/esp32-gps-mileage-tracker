@@ -107,6 +107,7 @@ static void drawProductionDisplay(const display::Output& out) {
         out.heard == gProductionLastOutput.heard &&
         out.errorCode == gProductionLastOutput.errorCode &&
         out.codeCount == gProductionLastOutput.codeCount &&
+        std::strcmp(out.deviceId, gProductionLastOutput.deviceId) == 0 &&
         std::memcmp(out.codes, gProductionLastOutput.codes, sizeof out.codes) == 0) return;
     bool wasPowered = gProductionHaveOutput && gProductionLastOutput.powered;
     gProductionLastOutput = out; gProductionHaveOutput = true;
@@ -119,6 +120,7 @@ static void drawProductionDisplay(const display::Output& out) {
             case display::Font::Sats: gProductionOled.setFont(u8g2_font_logisoso26_tr); break;
             case display::Font::Codes: gProductionOled.setFont(u8g2_font_helvB14_tr); break;
             case display::Font::Error: gProductionOled.setFont(u8g2_font_logisoso38_tr); break;
+            case display::Font::Device: gProductionOled.setFont(u8g2_font_helvB08_tr); break;
             }
             gProductionOled.drawStr(text.x, text.baseline, text.value);
         }

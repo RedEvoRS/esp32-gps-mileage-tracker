@@ -306,18 +306,21 @@ int main() {
     // repaint it while weak NAV-PVT accuracy still leaves motion Unknown.
     faultWorld(); gDebugMode = false; beginProductionDisplay(); serviceDisplay();
     assert(!gHaveLastFix && gProductionLastOutput.card == display::Card::StatusCard);
-    assert(gProductionOled.text[0].value == "Sats: --");
+    assert(gProductionOled.text.size() == 3);
+    assert(gProductionOled.text[0].value == DEVICE_ID && gProductionOled.text[0].font == u8g2_font_helvB08_tr);
+    assert(gProductionOled.text[1].value == "Sats: --");
     const uint32_t indoorEnd = gProductionLastOutput.until;
     diagnosticFix(g_millis + 1000, 7000);
     assert(!gLatestSpeedTrusted);
     feed(nmea("GPGSV,1,1,04,01,40,083,15,02,17,308,16,03,07,344,18,04,22,228,20,1"));
     gLoopFaults.event(diagnostics::Code::UTC_UNAVAILABLE, g_millis).condition(true);
     auto frames = gProductionOled.frames; serviceDisplay();
-    assert(gProductionOled.frames == frames + 1 && gProductionOled.text[0].value == "Sats: 4");
+    assert(gProductionOled.frames == frames + 1);
+    assert(gProductionOled.text[0].value == DEVICE_ID && gProductionOled.text[1].value == "Sats: 4");
     assert(gProductionLastOutput.codeCount == 1 && gProductionLastOutput.codes[0] == 3006);
     assert(gProductionLastOutput.until == indoorEnd);
     gLoopFaults.event(diagnostics::Code::UTC_UNAVAILABLE, g_millis).condition(false); serviceDisplay();
-    assert(!gProductionLastOutput.codeCount && gProductionOled.text[1].value == "OK");
+    assert(!gProductionLastOutput.codeCount && gProductionOled.text[2].value == "OK");
     assert(gProductionLastOutput.until == indoorEnd);
     g_millis = indoorEnd - 1; serviceDisplay(); assert(gProductionLastOutput.powered);
     ++g_millis; serviceDisplay(); assert(!gProductionLastOutput.powered);

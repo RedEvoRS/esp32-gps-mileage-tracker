@@ -3465,6 +3465,7 @@ static const display::Output& serviceProductionDisplay(bool render = true) {
     input.usbPowerRequest = gDisplayUsbPowerRequest; gDisplayUsbPowerRequest = false;
     input.heard = gDebugGsv.signal(now).heard;
     input.conditions = gDisplayMerged; input.count = merged;
+    input.deviceId = DEVICE_ID;
     const auto& output = gDisplayModel.update(input);
     if (render) drawProductionDisplay(output);
     return output;
