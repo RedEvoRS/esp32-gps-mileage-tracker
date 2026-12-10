@@ -4060,15 +4060,26 @@ Parts: {{ row.parsed_details.parts|join(', ') }}</td><td>{{ merge_history_messag
 </section>
 
 <section aria-labelledby="late-heading">
-<h2 id="late-heading">Edits after the year ended ({{ edits|length }})</h2>
-<p class="muted">Changes to a {{ year }} trip made on or after {{ year_end }} ({{ timezone }}), and
-every time {{ year }} was closed or reopened.</p>
+<h2 id="late-heading">Trip edits after the year ended ({{ edits|length }})</h2>
+<p class="muted">Changes to a {{ year }} trip made on or after {{ year_end }} ({{ timezone }}).</p>
 <div class="review-table"><table>
 <thead><tr><th>When ({{ timezone }})</th><th>Actor</th><th>Action</th><th>Trip</th><th>Change</th></tr></thead>
 <tbody>{% for row in edits %}<tr>
 <td>{{ fmt_date(row.at) }}</td><td>{{ row.actor }}<br><span class="muted">{{ row.actor_role }}</span></td>
 <td>{{ row.action_label }}</td><td><a href="{{ row.trip_url }}">{{ row.trip_label }}</a></td><td>{{ row.summary }}</td>
-</tr>{% else %}<tr><td colspan="5" class="muted">No edits after the year ended.</td></tr>{% endfor %}</tbody>
+</tr>{% else %}<tr><td colspan="5" class="muted">No trip edits after the year ended.</td></tr>{% endfor %}</tbody>
+</table></div>
+</section>
+
+<section aria-labelledby="close-history-heading">
+<h2 id="close-history-heading">Closed and reopened ({{ close_events|length }})</h2>
+<p class="muted">Every time {{ year }} was closed or reopened, whenever it happened.</p>
+<div class="review-table"><table>
+<thead><tr><th>When ({{ timezone }})</th><th>Actor</th><th>Action</th><th>Change</th></tr></thead>
+<tbody>{% for row in close_events %}<tr>
+<td>{{ fmt_date(row.at) }}</td><td>{{ row.actor }}<br><span class="muted">{{ row.actor_role }}</span></td>
+<td>{{ row.action_label }}</td><td>{{ row.summary }}</td>
+</tr>{% else %}<tr><td colspan="4" class="muted">{{ year }} has not been closed or reopened.</td></tr>{% endfor %}</tbody>
 </table></div>
 </section>
 </main></body></html>
@@ -4080,9 +4091,8 @@ def _late_edit_rows(conn, year, trips, *, current_trips=None):
 
     trips are every trip of the year (removed ones too). A trip is touched
     through its own key, its parts and its merge aliases, like its own
-    history. The year's close/reopen rows come along whatever their date.
-    One pass over the rows after the boundary serves all the trips, instead
-    of one history scan per trip.
+    history. One pass over the rows after the boundary serves all the trips,
+    instead of one history scan per trip.
     """
     keys = set()
     aliases = {}
@@ -4116,16 +4126,6 @@ def _late_edit_rows(conn, year, trips, *, current_trips=None):
                 row["action"] in ("merge", "split") and set(details.get("parts") or ()) & keys)
             if touched:
                 rows[row["id"]] = row
-    for raw in conn.execute(
-        "SELECT id, trip_key, actor, actor_role, at, action, details FROM trip_history WHERE trip_key=?",
-        (f"year/{year}",),
-    ):
-        row = _history_row_dict(raw)
-        try:
-            row["parsed_details"] = json.loads(row["details"])
-        except (TypeError, ValueError):
-            row["parsed_details"] = {}
-        rows[row["id"]] = row
     result = sorted(rows.values(), key=lambda r: (_history_order(r["at"]), r["id"]), reverse=True)
     unused_rows = [row for row in result if row['parsed_details'].get('unused_name')]
     if unused_rows:
@@ -4135,6 +4135,26 @@ def _late_edit_rows(conn, year, trips, *, current_trips=None):
         row["summary"] = _history_summary(row)
         row["trip_url"], row["trip_label"] = _history_trip_link(conn, row)
     return result
+
+
+def _year_close_rows(conn, year):
+    """Close and reopen history rows for year, newest first, regardless of date."""
+    rows = []
+    for raw in conn.execute(
+        "SELECT id, trip_key, actor, actor_role, at, action, details FROM trip_history WHERE trip_key=?",
+        (f"year/{year}",),
+    ):
+        row = _history_row_dict(raw)
+        try:
+            row["parsed_details"] = json.loads(row["details"])
+        except (TypeError, ValueError):
+            row["parsed_details"] = {}
+        rows.append(row)
+    rows.sort(key=lambda r: (_history_order(r["at"]), r["id"]), reverse=True)
+    for row in rows:
+        row["action_label"] = _history_action_label(row["action"])
+        row["summary"] = _history_summary(row)
+    return rows
 
 
 def _merge_history_missing_years(summary, month):
@@ -4322,6 +4342,7 @@ def admin_year(year):
         gone, gone_unreadable = year_members(
             [t for t in trips if "removal" in t], [t for t in unreadable if "removal" in t], year)
         edits = _late_edit_rows(conn, year, members + broken + gone + gone_unreadable, current_trips=trips)
+        close_events = _year_close_rows(conn, year)
         discarded_merges = _merge_history_rows(conn, year, trips)
     current = year_figures(members, broken)
     totals, counts = current["totals"], current["counts"]
@@ -4370,7 +4391,7 @@ def admin_year(year):
         unused_merges=unused_merges,
         unused_merge_close_refusal=UNUSED_MERGE_CLOSED_NOTICE if closed else UNUSED_MERGE_CLOSE_REFUSAL,
         discarded_merges=discarded_merges,
-        totals=totals, counts=counts, edits=edits, new_year_trips=new_year_trips,
+        totals=totals, counts=counts, edits=edits, close_events=close_events, new_year_trips=new_year_trips,
         inside_merge=inside_merge, late=late, late_miles=sum(t.get("distance_miles") or 0 for t in late),
         comparison=comparison, joined=joined, left=left, undated=undated, undated_miles=sum(t.get("distance_miles") or 0 for t in undated),
         uncategorized=[t for t in members if t.get("category") not in CATEGORIES],
