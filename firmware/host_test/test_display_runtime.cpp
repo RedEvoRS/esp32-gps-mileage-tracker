@@ -306,18 +306,42 @@ int main() {
     // repaint it while weak NAV-PVT accuracy still leaves motion Unknown.
     faultWorld(); gDebugMode = false; beginProductionDisplay(); serviceDisplay();
     assert(!gHaveLastFix && gProductionLastOutput.card == display::Card::StatusCard);
-    assert(gProductionOled.text[0].value == "Sats: --");
+    assert(gProductionOled.vlines.size() == 1);
+    assert(gProductionOled.vlines[0].x == 64 && gProductionOled.vlines[0].y == 4 && gProductionOled.vlines[0].height == 56);
+    assert(gProductionOled.text.size() == 5);
+    assert(gProductionOled.text[0].value == "tbeam" && gProductionOled.text[0].font == u8g2_font_helvB14_tr);
+    assert(gProductionOled.text[1].value == "01" && gProductionOled.text[1].font == u8g2_font_helvB14_tr);
+    assert(gProductionOled.text[2].value == "Sats" && gProductionOled.text[2].font == u8g2_font_helvB08_tr);
+    assert(gProductionOled.text[3].value == "--" && gProductionOled.text[3].font == u8g2_font_logisoso22_tr);
+    assert(gProductionOled.text[4].value == "OK" && gProductionOled.text[4].font == u8g2_font_logisoso26_tr);
     const uint32_t indoorEnd = gProductionLastOutput.until;
     diagnosticFix(g_millis + 1000, 7000);
     assert(!gLatestSpeedTrusted);
     feed(nmea("GPGSV,1,1,04,01,40,083,15,02,17,308,16,03,07,344,18,04,22,228,20,1"));
     gLoopFaults.event(diagnostics::Code::UTC_UNAVAILABLE, g_millis).condition(true);
     auto frames = gProductionOled.frames; serviceDisplay();
-    assert(gProductionOled.frames == frames + 1 && gProductionOled.text[0].value == "Sats: 4");
+    assert(gProductionOled.frames == frames + 1);
+    assert(gProductionOled.text[0].value == "tbeam" && gProductionOled.text[1].value == "01");
+    assert(gProductionOled.text[2].value == "Sats" && gProductionOled.text[3].value == "4");
+    assert(gProductionOled.text[4].value == "E3006" && gProductionOled.text[4].font == u8g2_font_helvB14_tr);
     assert(gProductionLastOutput.codeCount == 1 && gProductionLastOutput.codes[0] == 3006);
     assert(gProductionLastOutput.until == indoorEnd);
-    gLoopFaults.event(diagnostics::Code::UTC_UNAVAILABLE, g_millis).condition(false); serviceDisplay();
-    assert(!gProductionLastOutput.codeCount && gProductionOled.text[1].value == "OK");
+    // Raise two more warnings (3 active codes total) and verify runtime paging and redraw dedupe.
+    gLoopFaults.event(diagnostics::Code::GPS_NO_FIX, g_millis).condition(true);
+    gLoopFaults.event(diagnostics::Code::GPS_ANTENNA_SUSPECT, g_millis).condition(true);
+    frames = gProductionOled.frames; serviceDisplay();
+    assert(gProductionOled.frames == frames + 1 && gProductionLastOutput.codeCount == 3);
+    assert(gProductionLastOutput.codePage == 0 && gProductionOled.text.size() == 6);
+    assert(gProductionLastOutput.until == indoorEnd);
+    serviceDisplay(); assert(gProductionOled.frames == frames + 1); // deduped within same page
+    g_millis += display::kPageDurationMs; serviceDisplay();
+    assert(gProductionOled.frames == frames + 2 && gProductionLastOutput.codePage == 1);
+    assert(gProductionOled.text.size() == 5 && gProductionLastOutput.until == indoorEnd);
+    gLoopFaults.event(diagnostics::Code::UTC_UNAVAILABLE, g_millis).condition(false);
+    gLoopFaults.event(diagnostics::Code::GPS_NO_FIX, g_millis).condition(false);
+    gLoopFaults.event(diagnostics::Code::GPS_ANTENNA_SUSPECT, g_millis).condition(false);
+    serviceDisplay();
+    assert(!gProductionLastOutput.codeCount && gProductionLastOutput.codePage == 0 && gProductionOled.text[4].value == "OK");
     assert(gProductionLastOutput.until == indoorEnd);
     g_millis = indoorEnd - 1; serviceDisplay(); assert(gProductionLastOutput.powered);
     ++g_millis; serviceDisplay(); assert(!gProductionLastOutput.powered);
