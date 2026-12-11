@@ -176,7 +176,9 @@ static constexpr float    SPEED_ACC_ARM_MPS = 0.5f;
 static constexpr float    SPEED_ACC_TRIP_MPS = 1.0f;
 static constexpr float    HACC_ARM_M      = 5.0f;
 static constexpr float    HACC_TRIP_M     = 10.0f;
-static constexpr unsigned RESUME_FIXES    = 3; // consecutive start-trusted moving fixes
+static constexpr unsigned RESUME_FIXES    = 3; // consecutive in-trip-trusted moving fixes
+static constexpr double   RESUME_METERS   = 30.0; // displacement from fixed stop anchor
+static constexpr size_t   RESUME_CAPACITY = 64; // >33.6 s to cover 30 m at 2 mph, at 1 Hz
 // Arrival-time association, allowing either UBX/NMEA ordering at 1 Hz.
 static constexpr uint32_t NAV_PVT_FRESH_MS = 1500;
 static constexpr uint32_t NAV_PVT_FALLBACK_MS = 10000;
@@ -479,7 +481,7 @@ struct Fix {
     bool     hasUtc;
     bool     newSegment = false;  // travels with this fix through buffers
     bool     speedTrusted = true;
-    bool     startTrusted = true; // stricter start/resume gate (ARMING / COOLDOWN)
+    bool     startTrusted = true; // stricter trip-start gate (IDLE / ARMING)
     uint64_t utcMs;
     uint32_t monoMs;
 };
@@ -511,10 +513,11 @@ static size_t    gTripBytes = 0;        // committed prologue + trackpoint bytes
 static Fix    gArmBuf[16];
 static size_t gArmHead = 0, gArmCount = 0;
 
-// Fixes > END_MPS held while COOLDOWN waits for RESUME_FIXES consecutive
-// start-trusted moving fixes. Written in order only on resume; dropped otherwise.
-static Fix    gResumeBuf[RESUME_FIXES];
+// Hold the entire confirmation run, then write in order only on resume.
+// A full buffer drops the run and starts again with the current fix.
+static Fix    gResumeBuf[RESUME_CAPACITY];
 static size_t gResumeCount = 0;
+static double gStopLat = 0, gStopLon = 0; // fixed until the next ACTIVE -> COOLDOWN
 
 static uint64_t contactUptime() {
     uint32_t now = millis();
@@ -1347,7 +1350,11 @@ static void tripFsmOnFix(const Fix& fx) {
     case ACTIVE:
         if ((fx.speedTrusted && !writeOrBufferTrkpt(fx)) || tripStorageLow(now)) { gState = FINALIZING; break; }
         wroteFix = fx.speedTrusted;
-        if (speed <= END_MPS) { gState = COOLDOWN; gCoolT0 = now; gResumeFixes = 0; resumeBufReset(); }
+        if (speed <= END_MPS) {
+            const Fix& anchor = fx.speedTrusted ? fx : gLastFix;
+            gStopLat = anchor.lat; gStopLon = anchor.lon;
+            gState = COOLDOWN; gCoolT0 = now; gResumeFixes = 0; resumeBufReset();
+        }
         break;
     case COOLDOWN:
         if (!fx.speedTrusted) {
@@ -1364,15 +1371,9 @@ static void tripFsmOnFix(const Fix& fx) {
             if (now - gCoolT0 >= COOL_MS) gState = FINALIZING;
             break;
         }
-        // Moving fix (> END_MPS) in COOLDOWN: hold up to RESUME_FIXES
-        // start-trusted fixes and write them only if the resume confirms.
+        // In-trip accuracy permits a real drive-off in degraded sky. Require
+        // displacement too: parked speed noise must not restart the timer.
         recordLastFix = false;
-        if (!fx.startTrusted) {
-            resumeBufReset();
-            gResumeFixes = 0;
-            if (tripStorageLow(now) || now - gCoolT0 >= COOL_MS) gState = FINALIZING;
-            break;
-        }
         // Keep the original deadline while collecting evidence of movement.
         if (tripStorageLow(now) || now - gCoolT0 >= COOL_MS) {
             resumeBufReset();
@@ -1381,13 +1382,18 @@ static void tripFsmOnFix(const Fix& fx) {
             break;
         }
         {
+            if (gResumeCount == RESUME_CAPACITY) {
+                resumeBufReset();
+                gResumeFixes = 0;
+            }
             Fix held = fx;
             if (gResumeCount > 0)
                 held.newSegment = fixGapMs(gResumeBuf[gResumeCount - 1], held) > SEG_GAP_MS;
-            if (gResumeCount < RESUME_FIXES) gResumeBuf[gResumeCount++] = held;
+            gResumeBuf[gResumeCount++] = held;
             ++gResumeFixes;
         }
-        if (gResumeFixes >= RESUME_FIXES) {
+        if (gResumeFixes >= RESUME_FIXES &&
+            haversineM(gStopLat, gStopLon, fx.lat, fx.lon) >= RESUME_METERS) {
             const size_t n = gResumeCount;
             resumeBufReset();
             bool ok = true;
