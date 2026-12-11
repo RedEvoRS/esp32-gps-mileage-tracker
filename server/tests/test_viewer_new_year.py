@@ -314,9 +314,9 @@ class NewYearTests(YearTestBase):
     def test_list_trip_page_year_picker_review_and_navigation(self):
         key = self.recording()
         newer = self.add_trip("later", "2027-01-02T12:00:00Z")
-        for year, share, other in ((2026, "3.69", 2027), (2027, "6.14", 2026)):
+        for year, share, other in ((2026, "3.686", 2027), (2027, "6.144", 2026)):
             page = self.admin.get(f"/?year={year}").get_data(as_text=True)
-            self.assertIn(f"{share} of 9.83 mi, rest in {other}", page)
+            self.assertIn(f"{share} of 9.830 mi, rest in {other}", page)
             review = self.review(year)
             section = review.split('id="new-year-heading"')[1].split("</section>")[0]
             self.assertIn(key, section)
@@ -330,6 +330,30 @@ class NewYearTests(YearTestBase):
         self.assertIn("2026: 3.686 mi; 2027: 6.144 mi", self.admin.get(f"/trip/{key}").get_data(as_text=True))
         self.assertIn(f'href="/trip/{key}?year=2027"', self.admin.get(f"/trip/{newer}?year=2027").get_data(as_text=True))
         self.assertEqual({r["year"] for r in self.viewer._year_list()}, {2026, 2027})
+
+    def test_split_note_shows_three_decimals_for_half_cent_share(self):
+        # 0.995 + 1.003 = 1.998; format(0.995, ".2f") rounds down to "0.99".
+        key = self.recording("half", segments=[[(-995, 0, 10, 1), (1003, 1998, 10, 1)]],
+                             miles=1.998, _received_at="2030-01-01T12:00:00+00:00")
+        trip = self.trip(key)
+        self.assertEqual(trip["year_shares"], {2026: 0.995, 2027: 1.003})
+        self.assertEqual(trip["trip_distance_miles"], 1.998)
+        for year, share, plain, other in ((2026, "0.995", "0.99", 2027), (2027, "1.003", "1.00", 2026)):
+            member = self.viewer.year_members([trip], [], year)[0][0]
+            note = f"{share} of 1.998 mi, rest in {other}"
+            self.assertEqual(self.viewer.year_distance_note(member), note)
+            page = self.admin.get(f"/?year={year}").get_data(as_text=True)
+            self.assertIn(note, page)
+            self.assertIn(f'<td class="c-dist">{plain} mi</td>', page)
+            self.assertIn("2026: 0.995 mi; 2027: 1.003 mi",
+                          self.review(year).split('id="new-year-heading"')[1].split("</section>")[0])
+        self.assertIn("2026: 0.995 mi; 2027: 1.003 mi", self.admin.get("/").get_data(as_text=True))
+        self.assertIn("2026: 0.995 mi; 2027: 1.003 mi", self.admin.get(f"/trip/{key}").get_data(as_text=True))
+        self.close_year(2026)
+        late = self.review(2026).split('id="after-close-heading"')[1].split("</section>")[0]
+        self.assertIn("0.99 mi<br>0.995 of 1.998 mi, rest in 2027", late)
+        csv_row = next(r for r in self.csv_rows("?year=2026") if r["trip_id"] == "half")
+        self.assertEqual((csv_row["distance_miles"], csv_row["trip_distance_miles"]), ("0.995", "1.998"))
 
     def test_year_picker_describes_local_time(self):
         page = self.admin.get("/").get_data(as_text=True)

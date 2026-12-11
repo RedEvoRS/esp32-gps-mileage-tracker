@@ -2249,7 +2249,7 @@ def _mileage_years(trip):
 
 def year_distance_note(trip):
     if trip.get("other_year"):
-        return (f"{trip['distance_miles']:.2f} of {trip['trip_distance_miles']:.2f} mi, "
+        return (f"{trip['distance_miles']:.3f} of {trip['trip_distance_miles']:.3f} mi, "
                 f"rest in {trip['other_year']}")
     if len(trip.get("year_shares") or ()) > 1:
         return "; ".join(f"{year}: {miles:.3f} mi" for year, miles in trip["year_shares"].items())
