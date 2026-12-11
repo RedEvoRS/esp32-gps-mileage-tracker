@@ -1787,7 +1787,9 @@ additional revision** and send an empty check-in with the recovered snapshot in
 the same drain. This follow-up shares the ten-second deadline, trip priority,
 hold/abort checks and independent retry state. A failed follow-up stops the
 drain and backs off; a deferred follow-up leaves the snapshot due next tick.
-Batches and singleton-rejection probes reuse **identical snapshot bytes** until
+A successful singleton-rejection probe is the exception: it keeps the rejection
+it confirmed (E5006 for 400, E5007 for 409) active, and only another cleared
+fault triggers the follow-up. Batches and singleton-rejection probes reuse **identical snapshot bytes** until
 that recovery refresh; subsequent batches reuse the refreshed bytes.
 The next opportunity captures new observations and allocates another revision;
 there are no snapshot allocations per scan, producer event or idle service slice.
@@ -1845,7 +1847,11 @@ and a 1024-byte array budget; a singleton still rejected as too large is retaine
 with backoff. 400/409 halve the count until a singleton is isolated. A singleton
 rejection first sends **the identical snapshot with an empty events array**.
 Only a valid 2xx/empty ack on that probe proves the offending item is the event.
-A rejected probe retains all records; a snapshot 409 suspends device-wide revision
+That probe proves the connection and check-in, not the records. It clears the
+other events-target HTTP faults and E5010, but E5006/E5007 stays active until a
+post with records succeeds. A server that keeps rejecting records therefore
+shows the fault in Device health, can alert through the monitor and keeps the
+doubling backoff. A rejected probe retains all records; a snapshot 409 suspends device-wide revision
 allocation and requires explicit revision recovery.
 
 `EventLog::isolateRejected` only accepts its outstanding singleton ticket.

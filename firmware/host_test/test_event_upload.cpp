@@ -126,6 +126,51 @@ static void recoveryCheckins() {
     assert(g_httpBodies.back().find("\"active\":[{\"code\":5008,") != std::string::npos);
     std::puts("Event upload: all transport/ack recovery check-ins, two revisions, empty posts, bounds, backoff and trip-target isolation passed");
 }
+static bool activeHas(const std::string& body, unsigned code) {
+    size_t start = body.find("\"active\":["), end = body.find("],\"observed\":", start);
+    assert(start != std::string::npos && end != std::string::npos);
+    return body.substr(start, end - start).find("{\"code\":" + std::to_string(code) + ",") != std::string::npos;
+}
+// #896: a successful empty probe proves the connection and check-in, not the
+// records, so the rejection it confirmed stays active and keeps its backoff.
+static void rejectionProbes() {
+    for (int rejected : {400, 409}) {
+        unsigned kept = rejected == 400 ? 5006 : 5007;
+        uploadWorld(); records(3); gEventRetry.maxEvents = 1;
+        g_httpResponseHook = [rejected] { g_httpCode = eventCount(g_httpLastBody) ? rejected : 200; };
+        uint32_t delay = 60000;
+        for (unsigned round = 0; round < 3; ++round) {
+            auto before = g_httpRequests;
+            drainEvents();
+            assert(g_httpRequests == before + 2); // record, then empty probe; no follow-up
+            assert(eventCondition(kept).episode && gEventRetry.delay == delay);
+            // From the second round on, the accepted probe reports the rejection.
+            assert(activeHas(g_httpBodies.back(), kept) == (round > 0));
+            g_millis += gEventRetry.delay; delay *= 2;
+        }
+        assert(gJournal.stats().dropped == 3);
+        // A post with records clears it and refreshes the check-in in the same drain.
+        g_httpResponseHook = nullptr; g_httpCode = 200;
+        drainEvents();
+        assert(!eventCondition(kept).episode && !gEventRetry.delay && !eventSnapshotChanged());
+        assert(!activeHas(g_httpBodies.back(), kept) && backlog().records == 0);
+    }
+    // A probe after a connection fault clears that fault and sends one newer
+    // check-in that still lists the confirmed rejection.
+    uploadWorld(); records(2); g_httpCode = -1; drainEvents();
+    assert(eventCondition(5003).episode);
+    gEventRetry.maxEvents = 1; g_millis += gEventRetry.delay; g_httpCode = 200;
+    g_httpResponseHook = [] { g_httpCode = eventCount(g_httpLastBody) ? 400 : 200; };
+    auto before = g_httpRequests; drainEvents();
+    assert(g_httpRequests == before + 3); // record, probe, newer check-in
+    assert(!eventCondition(5003).episode && eventCondition(5006).episode);
+    const auto& probe = g_httpBodies[g_httpBodies.size() - 2];
+    const auto& checkin = g_httpBodies.back();
+    assert(eventCount(checkin) == 0 && snapshotRevision(checkin) == snapshotRevision(probe) + 1);
+    assert(activeHas(probe, 5003) && !activeHas(checkin, 5003) && activeHas(checkin, 5006));
+    assert(gEventRetry.delay == 60000);
+    std::puts("Event upload #896: rejection probes keep E5006/E5007 active with growing backoff; other events faults still clear passed");
+}
 static void rebootStores(bool sd) {
     gSdMounted = g_sdDisk.mounted = SD.cardPresent = sd;
     gTripFS = sd ? static_cast<fs::FS*>(&SD) : static_cast<fs::FS*>(&LittleFS);
@@ -491,7 +536,8 @@ int main(int argc, char** argv) {
     for (int rejected : {400, 409}) {
         uploadWorld(); records(3); gEventRetry.maxEvents = 1;
         g_httpResponseHook = [rejected] { g_httpCode = eventCount(g_httpLastBody) ? rejected : 200; };
-        drainEvents(); assert(g_httpRequests == 3);
+        drainEvents(); assert(g_httpRequests == 2);
+        assert(eventCondition(rejected == 400 ? 5006 : 5007).episode); // #896
         assert(g_sdDisk.files.count("/diag/rejected"));
         gJournal.~EventLog(); new (&gJournal) EventLog(&gSdJournalFs, &gFlashJournalFs, uploadJournalConfig(&gRevisionState));
         assert(gJournal.begin(gJournalBoot.id, 1, "test-reopen"));
@@ -618,6 +664,7 @@ int main(int argc, char** argv) {
     assert(logLines("Remove DIAGNOSTICS_ENROLLMENT_ID and DIAGNOSTICS_STATUS_HIGH_WATER from secrets.h and reflash") == 1);
     std::puts("Event upload #805: enrollment defers preload, skips gNetAbort, protects bounded commit, consumes ID on save and warns on NVS failure passed");
     recoveryCheckins();
+    rejectionProbes();
     collect();
     if (debugMode()) {
         assert(gEventHeapReported && logLines("Heap:") == 0); // no repeated post-attempt reports
