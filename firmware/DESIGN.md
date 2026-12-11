@@ -323,7 +323,9 @@ idle on battery, `loop()` holds new network work and lets an upload drain
 within a deadline. `powerOffForVbus()` closes the trip and can cancel both
 the upload body and the response-header wait. When the network task is
 idle and the upload file is closed, it requests journal sealing, locks and
-unmounts storage. If the abort deadline expires, it skips the journal
+unmounts storage. Sealing skips an SD card latched unavailable after a failed
+capacity query, while usable-store failures and queued RAM records still warn.
+If the abort deadline expires, it skips the journal
 handoff and locks storage while leaving both filesystems mounted. Both
 paths hold the filesystem lock through PMU shutdown and recheck VBUS
 immediately before the shutdown request. If forced shutdown is cancelled or

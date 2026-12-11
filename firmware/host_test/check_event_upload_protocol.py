@@ -116,5 +116,26 @@ with tempfile.TemporaryDirectory(prefix="failed-card-") as temp:
             assert db.execute("SELECT count(*) FROM events").fetchone()[0] == total_events
     assert total_events == 9
 print("Failed-card ingest: 4 increasing snapshots, E4006/E4008 active/clear, 9 events including retained SD history and dedupe passed")
+recovery = [line[19:].encode() for line in result.stdout.splitlines() if line.startswith("TRANSPORT_RECOVERY ")]
+assert len(recovery) == 3
+with tempfile.TemporaryDirectory(prefix="transport-recovery-") as temp:
+    ing = load_ingest(Path(temp))
+    revisions = []
+    for index, raw in enumerate(recovery):
+        request = parse_request(raw)
+        snapshot = request["checkin"]
+        revisions.append(snapshot["status_sequence"])
+        assert any(item["code"] == 5003 for item in snapshot["active"]) == (index == 0)
+        for replay in range(2):
+            response = ing.app.test_client().post("/v1/device-events", data=raw,
+                                                  content_type="application/json", headers=HEADERS)
+            assert response.status_code == 200, response.get_json()
+    assert revisions[1] == revisions[0] + 1 and revisions[2] == revisions[1]
+    with closing(sqlite3.connect(ing.DIAGNOSTICS_STORE.path)) as db:
+        stored = json.loads(db.execute("SELECT snapshot_json FROM devices WHERE device_id=?",
+                                      (HEADERS["X-Device-Id"],)).fetchone()[0])
+        assert stored["active"] == []
+        assert db.execute("SELECT count(*) FROM events WHERE code=5003").fetchone()[0] == 2
+print("Transport-recovery ingest: same-drain newer clear snapshot, raise/clear history and dedupe passed")
 print(f"Event-upload protocol: all {len(requests)} firmware bodies validated; "
       f"{2 * len(requests)} real local ingest commits/replays passed")

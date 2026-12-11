@@ -751,7 +751,7 @@ bool EventLog::seal() {
     service(kEventQueueSize);
     bool ok = stats().queued == 0;
     for (auto& store : stores_) {
-        if (!store.fs) continue;
+        if (!store.fs || !store.fs->available()) continue;
         if (!load(store)) { fail(store); ok = false; continue; }
         for (size_t i = 0; i < store.count; ++i) {
             auto& segment = store.segments[i];
