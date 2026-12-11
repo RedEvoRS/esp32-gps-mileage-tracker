@@ -59,9 +59,10 @@ static void resetWorld() {
     Serial.log.clear();
     GPSSerial = HardwareSerial(1);
     gGpsConfig = GpsConfig(); gGpsUbxRx = GpsUbxRx();
-    gState = IDLE; gTripPath[0] = 0; gTripWriteFailed = false;
+    gState = IDLE; gResumeFixes = 0; resumeBufReset(); gTripPath[0] = 0; gTripWriteFailed = false;
     gTripBytes = 0;
     gPendCount = gPendHead = 0; armBufReset(); gHaveLastFix = false;
+    gDebugTempDie = gChargeAirC = NAN;
     gClockSet = true;
     PMU = XPowersAXP2101(); gPmuIrqFlag = false;
     Wire = TwoWire(); Wire1 = TwoWire(); g_pinModes.clear(); g_pinLevels.clear();
@@ -2377,6 +2378,75 @@ int main(int argc, char** argv) {
         CHECK(g_sdDisk.mounted && g_disk.mounted && PMU.shutdownCalls == 1 &&
               millis() - started >= NET_ABORT_MS,
               "without the file-closed acknowledgement, shutdown waits then skips unmount");
+    }
+
+    printf("T76 held cooldown fixes drop on failure, low space, split or power-off (#897, #898)\n");
+    {
+        // Write failure while flushing held resume fixes ends and repairs cleanly.
+        for (int failIdx : {0, 1}) {
+            resetWorld(); drive(15, 20); drive(0, 1);
+            const std::string path = gTripPath;
+            drive(10, 2);
+            CHECK(gState == COOLDOWN && gResumeCount == 2 && count(g_disk.files.at(path), "<trkpt ") == 21,
+                  "two moving cooldown fixes stay held before write failure");
+            g_disk.tripFailuresToSkip = failIdx;
+            g_disk.tripFailOperation = "open";
+            drive(10, 1);
+            g_disk.tripFailOperation.clear(); g_disk.tripFailuresToSkip = 0;
+            CHECK(gState == IDLE && gResumeCount == 0 && gResumeFixes == 0 &&
+                  wellFormedShape(g_disk.files.at(path)) &&
+                  count(g_disk.files.at(path), "<trkpt ") == 21 + failIdx,
+                  "write failure during resume flush stops flushing, repairs cleanly, and drops remaining held fixes");
+        }
+
+        // Storage-low on confirming fix drops held fixes and finalizes.
+        resetWorld(); drive(15, 20); drive(0, 1);
+        const std::string lowPath = gTripPath;
+        drive(10, 2);
+        CHECK(gState == COOLDOWN && gResumeCount == 2 && count(g_disk.files.at(lowPath), "<trkpt ") == 21,
+              "held pair sits in memory before storage-low check");
+        g_disk.capacity = g_disk.used() + FS_STOP_FREE - 1;
+        gFsCheckT0 = g_millis - FS_CHECK_MS;
+        drive(10, 1);
+        CHECK(gState == IDLE && gResumeCount == 0 && gResumeFixes == 0 &&
+              wellFormedShape(g_disk.files.at(lowPath)) && count(g_disk.files.at(lowPath), "<trkpt ") == 21,
+              "low storage drops held fixes instead of flushing them");
+
+        // Size split during a 3-fix resume flush keeps piece 1 strictly below 8 MiB
+        // and carries the remaining resumed points into piece 2.
+        resetWorld(); SD.cardPresent = true; g_sdDisk.capacity = 32 * 1024 * 1024;
+        setup(); drive(15, 40); drive(0, 1);
+        const std::string piece1 = gTripPath;
+        const double metersBefore = gTripMeters;
+        padTripTo(TRIP_SPLIT_BYTES - (TRKPT_LINE_BYTES - 1) - strlen(GPX_EPILOGUE) - 10);
+        drive(10, 2);
+        CHECK(gState == COOLDOWN && gTripPath == piece1 && g_sdDisk.files.size() == 1 && gResumeCount == 2,
+              "held fixes near the split boundary neither write nor split before confirmation");
+        drive(10, 1);
+        const std::string piece2 = gTripPath;
+        CHECK(gState == ACTIVE && piece2 != piece1 && g_sdDisk.files.size() == 2 && gResumeCount == 0,
+              "confirming resume splits cleanly across pieces when 3 flushed points exceed room");
+        CHECK(wellFormedShape(g_sdDisk.files.at(piece1)) && g_sdDisk.files.at(piece1).size() < TRIP_SPLIT_BYTES &&
+              count(g_sdDisk.files.at(piece1), "<trkpt ") == 42,
+              "first piece closes strictly under 8 MiB after writing the first held fix");
+        CHECK(count(g_sdDisk.files.at(piece2), "<trkpt ") == 3 && gTripMeters == 0 &&
+              times(g_sdDisk.files.at(piece1)).back() == times(g_sdDisk.files.at(piece2)).front(),
+              "second piece shares the boundary fix and holds the remaining two resumed fixes");
+        drive(10, 1);
+        CHECK(gTripMeters > 9 && gTripMeters < 11 && metersBefore > 500,
+              "distance on the resumed second piece starts from the confirming fix");
+
+        // Power-off and VBUS-off with held fixes drop them without writing.
+        resetWorld(); drive(15, 20); drive(0, 1);
+        const std::string vbusPath = gTripPath;
+        drive(10, 2);
+        CHECK(gState == COOLDOWN && gResumeCount == 2 && count(g_disk.files.at(vbusPath), "<trkpt ") == 21,
+              "held pair present before VBUS power loss");
+        PMU.vbusIn = false;
+        try { powerOffForVbus(); } catch (const PoweredOff&) {}
+        CHECK(gState == IDLE && gResumeCount == 0 && gResumeFixes == 0 &&
+              wellFormedShape(g_disk.files.at(vbusPath)) && count(g_disk.files.at(vbusPath), "<trkpt ") == 21,
+              "power-off drops held cooldown fixes and closes cleanly");
     }
 
     printf(g_fail ? "\n%d FAILED\n" : "\nALL PASS\n", g_fail);
