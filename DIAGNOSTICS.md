@@ -320,7 +320,7 @@ are separate from history: an old event does not prove a fault is still active.
 The page gives catalog explanations and recovery hints; unknown codes have no
 invented severity. See the developer runtime-hook table for exact triggers.
 
-This complete index is generated from catalog v8's **50 definitions**, with
+This complete index is generated from catalog v9's **50 definitions**, with
 each producer checked against Stage 4. A catalog entry alone does not prove
 firmware emits it. Symbols use subsystem abbreviations: **PMU** is the power
 management unit, **GPS** the satellite positioning receiver, **RTC** the real-time
@@ -732,6 +732,13 @@ the pause. It skips that check and repair if the pause remains unconfirmed.
 Older servers accept E2010 and store it as an unknown code. Deploy server
 **v1.25** so Device health shows its severity and description and the monitor
 can send alerts for it. Protocol/schema v1 is unchanged.
+
+Catalog v9 adds two **E4011** reasons, `fat_copies_differ` and `file_chain`
+(the E4011 notes under "Stage 4 runtime fault hooks" say what they mean).
+Deploy server **v1.32** before firmware **v1.16** so ingest, viewer and
+monitor accept them: a server with a v8 catalog rejects the E4011 `reason`
+context for these two values, and the batch can enter the firmware's bounded
+isolation path. Protocol/schema v1 is unchanged.
 
 ### Protocol v1 (#117 contract, #118 and #125 integration)
 
@@ -1622,8 +1629,20 @@ could not be read), `invalid_bpb` (invalid volume layout), `fat_reserved`
 (invalid FAT header entries), and `root_chain`, `trips_chain`, or
 `diag_chain` (invalid directory allocation; `invalid_bpb` also covers a
 volume whose FAT mirroring is disabled with the second copy active, which
-FatFs would write through the stale first copy). The check reads at most 96
-sectors within 20 s; running out of either budget alone lets startup
+FatFs would write through the stale first copy). `fat_copies_differ` means
+the second copy of the file allocation table (FAT) disagrees with the first
+in a sector the check read. The tracker always writes both together, so a
+difference means the card lost or misplaced a write. `file_chain` means a
+file in `trips/` or `diag/` has data but no chain, a chain that runs into a
+free or reserved entry or ends before its size does, or two chains that
+share a cluster. A power cut inside the few milliseconds of a FAT update or a
+file rename can leave the same marks, so a card that shows either reason
+once after a power loss deserves a PC check but may be recoverable. The check
+reads at most 96 sectors within 20 s, and each FAT sector costs two reads
+because of the copy comparison. It cannot see damage in FAT sectors it does
+not read, clusters marked in use that no file owns, or files past the
+budget. It skips the copy comparison on a one-FAT card and on a card with
+FAT mirroring switched off. Running out of either budget alone lets startup
 proceed. If internal flash also fails, degraded startup keeps E4011 in the
 bounded RAM queue with the display asleep and no uploads, so only the
 serial warning shows it.

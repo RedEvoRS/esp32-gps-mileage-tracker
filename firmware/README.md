@@ -442,8 +442,14 @@ a card. Stage 4 has since recorded two real drives on the card.
 - **The firmware never formats the card.** After mounting, the tracker
   reads key FAT32 structures before it creates directories or writes files.
   Within a fixed read and time budget, it checks the file allocation table
-  and the cluster chains for the root, `trips/` and `diag/` directories. If
-  the budget runs out first, the card is used as normal. On failure it
+  (FAT) and the cluster chains for the root, `trips/` and `diag/` directories,
+  then the chains of the files in `diag/` and `trips/`. For each part of the
+  table it reads, it also compares the card's second FAT copy with the first.
+  A mismatch, or a file whose chain runs into free space, ends early or shares
+  space with another file, fails the check. It cannot find every problem: it
+  only looks at the table sectors and files it reaches within the budget,
+  which on a card with many queued trips may not be all of them. If the
+  budget runs out first, the card is used as normal. On failure it
   powers the card back off and uses internal flash for new trips and
   diagnostics if available. The serial log always prints the warning below.
   When internal flash works, the OLED also shows E4011, `SD card damaged` /

@@ -5,8 +5,8 @@
 #include <cstdint>
 
 namespace diagnostics {
-constexpr std::uint16_t kCatalogVersion = 8;
-constexpr char kCatalogDigest[] = "e9a726c16fe155efd466100e3dc8c16455e84028ff54a843846929eb17810c30";
+constexpr std::uint16_t kCatalogVersion = 9;
+constexpr char kCatalogDigest[] = "9e5ce0120cccb908c0a60e17d8db0b7e9b9ea28b1c6c4de1f58aa03afecb29d0";
 enum class Severity : std::uint8_t { Info, Warning, Error, Critical };
 enum class Journal : std::uint8_t { PerOccurrence, Transitions, Counter };
 enum class Code : std::uint16_t {
@@ -146,7 +146,7 @@ constexpr const char* kValues_EVENT_WRITE_FAILED_backend[] = {"sd", "littlefs", 
 constexpr const char* kValues_EVENT_WRITE_FAILED_operation[] = {"open", "write", "close", "rename", "ack"};
 constexpr const char* kValues_EVENTS_DROPPED_backend[] = {"sd", "littlefs", "ram", "none"};
 constexpr const char* kValues_TRIP_RECOVERED_backend[] = {"sd", "littlefs", "ram", "none"};
-constexpr const char* kValues_SD_FILESYSTEM_DAMAGED_reason[] = {"read_error", "invalid_bpb", "fat_reserved", "root_chain", "trips_chain", "diag_chain"};
+constexpr const char* kValues_SD_FILESYSTEM_DAMAGED_reason[] = {"read_error", "invalid_bpb", "fat_reserved", "root_chain", "trips_chain", "diag_chain", "fat_copies_differ", "file_chain"};
 constexpr const char* kValues_UPLOAD_TRANSPORT_FAILED_target[] = {"trip", "events"};
 constexpr const char* kValues_UPLOAD_AUTH_FAILED_target[] = {"trip", "events"};
 constexpr const char* kValues_UPLOAD_TOO_LARGE_target[] = {"trip", "events"};
@@ -197,7 +197,7 @@ constexpr ContextField kContextFields[] = {
     {Code::EVENTS_DROPPED, "count", ContextType::Integer, 0LL, 2147483647LL, nullptr, 0},
     {Code::TRIP_RECOVERED, "backend", ContextType::Enum, 0LL, 0LL, kValues_TRIP_RECOVERED_backend, 4},
     {Code::TRIP_RECOVERED, "points", ContextType::Integer, 0LL, 2147483647LL, nullptr, 0},
-    {Code::SD_FILESYSTEM_DAMAGED, "reason", ContextType::Enum, 0LL, 0LL, kValues_SD_FILESYSTEM_DAMAGED_reason, 6},
+    {Code::SD_FILESYSTEM_DAMAGED, "reason", ContextType::Enum, 0LL, 0LL, kValues_SD_FILESYSTEM_DAMAGED_reason, 8},
     {Code::WIFI_JOIN_FAILED, "attempts", ContextType::Integer, 0LL, 255LL, nullptr, 0},
     {Code::UPLOAD_TRANSPORT_FAILED, "attempts", ContextType::Integer, 0LL, 255LL, nullptr, 0},
     {Code::UPLOAD_TRANSPORT_FAILED, "target", ContextType::Enum, 0LL, 0LL, kValues_UPLOAD_TRANSPORT_FAILED_target, 2},
