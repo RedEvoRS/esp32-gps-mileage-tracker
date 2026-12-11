@@ -266,12 +266,18 @@ its commit, in the 5x8 font on up to two lines; `Debug OFF` has no version.
 - **ACTIVE:** trusted fixes are recorded. Moving fixes above `END_MPS`
   (0.894 m/s, about 2 mph) add distance; speed at or below it enters
   **COOLDOWN**. A rejected speed is treated as zero and is not recorded.
-- **COOLDOWN:** trusted fixes still enter the file without adding distance.
-  Three consecutive trusted fixes above `END_MPS` resume
-  ACTIVE. Any other fix resets the count. The original `COOL_MS`
-  (300-second) deadline stays in force while gathering those three fixes;
-  expiry takes precedence over resuming. The confirming fix becomes a new
-  distance baseline, without bridging across cooldown or rejected fixes.
+- **COOLDOWN:** stopped fixes at or below `END_MPS` that pass the in-trip gate
+  still enter the file without adding distance. Fixes above `END_MPS` are not
+  written immediately: only fixes that also pass the stricter start gate count
+  toward resuming, and up to `RESUME_FIXES` (three) consecutive start-trusted
+  moving fixes are held in `gResumeBuf` while waiting to confirm. Three
+  consecutive start-trusted fixes above `END_MPS` flush those held fixes in
+  order and resume ACTIVE; any slower, start-untrusted, or rejected fix resets
+  the count and drops the held fixes (as do finalization, splitting, and
+  power-off). The original `COOL_MS` (300-second) deadline stays in force while
+  gathering those three fixes; expiry takes precedence over resuming and drops
+  the held fixes. The confirming fix becomes a new distance baseline, without
+  bridging across cooldown or rejected fixes.
 - **FINALIZING:** `endTrip()` runs in the same FSM pass that requests it,
   rather than waiting for another fix. Ordinary completion returns to
   IDLE; size splitting can immediately start another piece. Write failures
@@ -281,9 +287,10 @@ The speed value comes from the NMEA Recommended Minimum Navigation
 Information (RMC) sentence. `gpsSpeedTrusted()` gates its use with the
 u-blox binary NAV-PVT (navigation position, velocity and time) message:
 it must have arrived within 1,500 ms, report a valid navigation fix and a
-3D or combined fix, and meet both accuracy limits. Starting requires speed
-accuracy at most 0.5 m/s and horizontal accuracy at most 5 m; during a trip
-the limits are 1.0 m/s and 10 m. This is arrival-time association at 1 Hz,
+3D or combined fix, and meet both accuracy limits. Starting a trip or resuming
+from cooldown requires speed accuracy at most 0.5 m/s and horizontal accuracy
+at most 5 m; during a trip (and for stopped cooldown points) the limits are
+1.0 m/s and 10 m. This is arrival-time association at 1 Hz,
 allowing either message order, rather than an exact epoch match.
 The limits were kept after the road-test calibration in
 [issue #178](https://github.com/RedEvoRS/esp32-gps-mileage-tracker/issues/178);

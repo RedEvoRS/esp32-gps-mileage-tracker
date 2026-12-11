@@ -304,11 +304,14 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   invalid/missing RMC epochs stay untimed, including buffered points after
   a system-clock sync
 - Trip detection: start >5 mph for 10s; end <2 mph for 5 min. NAV-PVT
-  speed/horizontal accuracy must be <=0.5 m/s / 5 m to start,
-  <=1.0 m/s / 10 m during a trip. Limits were kept after the recorded
-  road-test calibration; parking-garage behaviour remains unverified.
-  Cooldown resumes after 3 consecutive trusted fixes >2 mph, keeping its
-  original deadline until then. Cooldown adds no distance;
+  speed/horizontal accuracy must be <=0.5 m/s / 5 m to start or resume
+  from cooldown, <=1.0 m/s / 10 m during a trip. Limits were kept after the
+  recorded road-test calibration; parking-garage behaviour remains unverified.
+  Cooldown writes stopped in-trip-trusted fixes (<=2 mph) as usual, but holds
+  fixes >2 mph and resumes only after 3 consecutive start-trusted fixes >2 mph,
+  keeping its original deadline until then. Held fixes are written in order
+  only when the resume confirms, and dropped if the run breaks or the trip
+  ends, splits or powers off. Cooldown adds no distance;
   the confirming fix starts a new distance baseline without a bridge;
   rejected points count as stopped and are not recorded. Fallback is disabled
   until boot GPS configuration succeeds or gives up after five attempts;
