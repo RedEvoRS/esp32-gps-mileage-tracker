@@ -61,15 +61,25 @@ static void eventUnlock() {
     journalStorageFaults();
     xSemaphoreGive(gFsMutex);
 }
-static void eventHttpFault(int status, const char* ackError = nullptr) {
-    if (gNetAbort.load() || gNetHold.load()) return;
+// `keep` names a record rejection (E5006/E5007) that a successful empty probe
+// confirmed. The probe proves the connection and check-in, not the records, so
+// that fault stays active until a post with records succeeds (#896).
+static bool eventHttpFault(int status, const char* ackError = nullptr, uint16_t keep = 0) {
+    if (gNetAbort.load() || gNetHold.load()) return false;
     bool success = status >= 200 && status < 300 && !ackError;
+    bool recovered = false;
+    // These slots belong to this consumer. Journal storage faults are handled
+    // separately and must not trigger a transport-recovery check-in.
+    if (success) for (const auto& slot : gEventConditions)
+        if (slot.code != static_cast<uint16_t>(diagnostics::Code::EVENT_WRITE_FAILED) &&
+            slot.code != keep && slot.desired && slot.episode) recovered = true;
     diagnostics::Code code = status <= 0 ? diagnostics::Code::UPLOAD_TRANSPORT_FAILED : status == 401 ? diagnostics::Code::UPLOAD_AUTH_FAILED : status == 413 ? diagnostics::Code::UPLOAD_TOO_LARGE :
         status == 400 ? diagnostics::Code::UPLOAD_INVALID : status == 409 ? diagnostics::Code::UPLOAD_CONFLICT : status >= 500 && status <= 599 ? diagnostics::Code::UPLOAD_SERVER_FAILED : diagnostics::Code::UPLOAD_HTTP_OTHER;
     if (status <= 0) gEventTransportFailures = min(unsigned(gEventTransportFailures) + 1, 255u);
     if (success) gEventTransportFailures = 0;
     for (auto c : diagnostics::kHttpFaultCodes) {
         if (!success && (c != code || (status >= 200 && status < 300))) continue;
+        if (success && static_cast<uint16_t>(c) == keep) continue;
         gEventFaults.event(c, millis()).enumeration("target", "events");
         if (c == diagnostics::Code::UPLOAD_TRANSPORT_FAILED) gEventFaults.integer("attempts", gEventTransportFailures);
         else if (status >= 100 && status <= 599) gEventFaults.integer("http_status", status);
@@ -77,6 +87,7 @@ static void eventHttpFault(int status, const char* ackError = nullptr) {
     }
     if (ackError || success)
         gEventFaults.event(diagnostics::Code::EVENT_ACK_INVALID, millis()).enumeration("reason", ackError ? ackError : "parse").condition(bool(ackError));
+    return recovered;
 }
 
 static bool appendObservations(const diagnostics::RuntimeFaults& faults, unsigned& revision) {
@@ -244,6 +255,31 @@ static int postEvents(uint32_t started, size_t count, const char*& ackError) {
     return code;
 }
 
+// At most one extra revision/check-in after transport recovery in a drain.
+// Keep the batch intact for its acknowledgment/isolation; this post is empty.
+// `keep` carries a confirmed record rejection through the empty follow-up.
+static bool eventRecoveryCheckin(uint32_t started, bool& refreshed, uint16_t keep = 0) {
+    if (refreshed || !eventTimeLeft(started) || hasPending()) return true;
+    refreshed = true;
+    if (!eventSnapshot()) { gEventRetry.failed(millis(), -1); return false; }
+    if (!eventTimeLeft(started) || hasPending()) return true;
+    const char* ackError = nullptr;
+    int code = postEvents(started, 0, ackError);
+    eventHttpFault(code, ackError, keep);
+    if (code < 200 || code >= 300 || ackError) {
+        if (code == 409) {
+            gEventRevisionBlocked = true;
+            if (eventLock()) { gJournal.suspendStatusSequence(); eventUnlock(); }
+        }
+        gEventRetry.failed(millis(), code);
+        return false;
+    }
+    serverContact();
+    eventSnapshotAccepted();
+    gEventRetry.succeeded();
+    return true;
+}
+
 static void drainEvents(bool afterTrips = false) {
     if (!gEventBuffers || !gJournalReady || !gEventRetry.ready(millis())) return;
     uint32_t started = millis();
@@ -251,10 +287,10 @@ static void drainEvents(bool afterTrips = false) {
         explicit IoBudget(uint32_t now) { gEventIoStarted = now; gEventIoBudget = true; }
         ~IoBudget() { gEventIoBudget = false; }
     } ioBudget(started);
-    bool sent = false;
-    // Revisions are allocated once per drain (at most once per network tick).
-    // All batches/probes in this <=10 s opportunity reuse identical snapshot
-    // bytes. The next opportunity captures new observations and a new revision.
+    bool sent = false, refreshed = false;
+    // Allocate one revision per drain, plus at most one recovery revision.
+    // Batches/probes reuse identical bytes until a successful post clears an
+    // events transport fault. Its bounded follow-up shares the same deadline.
     if (!eventTimeLeft(started) || hasPending()) return;
     if (!eventSnapshot()) { gEventRetry.failed(millis(), -1); return; }
     while (eventTimeLeft(started) && !hasPending()) {
@@ -271,7 +307,7 @@ static void drainEvents(bool afterTrips = false) {
         const char* ackError = nullptr;
         int code = postEvents(started, gEventBuffers->batch.count, ackError);
         if (debugMode() && !gEventHeapReported) { gEventHeapReported = true; reportEventHeap(); }
-        eventHttpFault(code, ackError);
+        bool recovered = eventHttpFault(code, ackError);
         bool success = code >= 200 && code < 300 && !ackError;
         if (success) {
             serverContact();
@@ -283,6 +319,7 @@ static void drainEvents(bool afterTrips = false) {
                 if (!acked) { gEventRetry.failed(millis(), -1); return; }
             }
             gEventRetry.succeeded(); sent = true;
+            if (recovered && !eventRecoveryCheckin(started, refreshed)) return;
             if (!gEventBuffers->batch.count) return;
         } else {
             // A valid empty request with these exact snapshot bytes proves a
@@ -295,6 +332,14 @@ static void drainEvents(bool afterTrips = false) {
                     serverContact();
                     eventSnapshotAccepted();
                     if (eventLock()) { gJournal.isolateRejected(gEventBuffers->batch); eventUnlock(); }
+                    // Clear connection/ack faults, but keep the rejection this
+                    // probe confirmed. A recovery check-in follows only when
+                    // another events fault cleared, so repeated rejections keep
+                    // the growing backoff below.
+                    uint16_t rejected = static_cast<uint16_t>(code == 400 ?
+                        diagnostics::Code::UPLOAD_INVALID : diagnostics::Code::UPLOAD_CONFLICT);
+                    if (eventHttpFault(probe, probeError, rejected) &&
+                        !eventRecoveryCheckin(started, refreshed, rejected)) return;
                 } else {
                     eventHttpFault(probe, probeError);
                     if (probe == 409) {

@@ -35,6 +35,8 @@ public:
     // write() includes open/sync/close. Adapters can identify its first failure.
     virtual Operation writeFailure() const { return Operation::Write; }
     virtual bool deferred() const { return false; } // cooperative yield, not failed media
+    // Explicit media availability, independent of cooperative maintenance gates.
+    virtual bool available() const { return true; }
 };
 
 enum class EventTransition : uint8_t { Notice, Raise, Repeat, Clear };

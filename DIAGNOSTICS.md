@@ -1338,6 +1338,8 @@ failed clean shutdown remounts the stores that were usable before it and
 invalidates journal caches while retaining the boot identity and RAM queue.
 A card taken out of use after a failed capacity query stays out of use, and
 the tracker attempts to switch its rail off.
+Sealing skips that unavailable card. Failed sealing on a usable store or records
+still queued in RAM continue to report an incomplete drain/seal.
 RAM-only history is lost on reset/power-off. Hardware tests must measure
 individual VFS operation latency and trip-write delay, plus induced failures
 during sealing and remount.
@@ -1778,15 +1780,23 @@ condition when either target is unhealthy; clearing one target does not clear
 the other. The optional
 `pending_events` count is omitted to avoid a full journal scan per upload.
 
-One newly persisted revision is allocated per drain opportunity (normally no
-more than one per 30-second awake network tick). All batches and probes during
-that opportunity reuse **identical snapshot bytes**, for at most ten seconds.
+One newly persisted revision is allocated per drain opportunity (normally one
+per 30-second awake network tick). When a successful diagnostics post clears an
+events-target HTTP fault (E5003–E5009) or E5010, the worker can allocate **one
+additional revision** and send an empty check-in with the recovered snapshot in
+the same drain. This follow-up shares the ten-second deadline, trip priority,
+hold/abort checks and independent retry state. A failed follow-up stops the
+drain and backs off; a deferred follow-up leaves the snapshot due next tick.
+A successful singleton-rejection probe is the exception: it keeps the rejection
+it confirmed (E5006 for 400, E5007 for 409) active, and only another cleared
+fault triggers the follow-up. Batches and singleton-rejection probes reuse **identical snapshot bytes** until
+that recovery refresh; subsequent batches reuse the refreshed bytes.
 The next opportunity captures new observations and allocates another revision;
 there are no snapshot allocations per scan, producer event or idle service slice.
 Observed/active changes also request a new check-in on the next normal awake
-network tick, even after their journal events have drained. Successful upload
-recovery therefore cannot leave an active fault snapshot stranded until the
-24-hour heartbeat. Unchanged observations do not mark a snapshot dirty.
+network tick, even after their journal events have drained. Deferred recovery
+therefore does not wait for the 24-hour heartbeat. Unchanged observations do not
+mark a snapshot dirty.
 Each allocation is one 80-byte metadata slot write/read-back per mounted SD or
 LittleFS journal, in addition to normal ack/segment/loss metadata. NVS writes
 the recovery marker only on topology/recovery/failure transitions, as described
@@ -1837,7 +1847,11 @@ and a 1024-byte array budget; a singleton still rejected as too large is retaine
 with backoff. 400/409 halve the count until a singleton is isolated. A singleton
 rejection first sends **the identical snapshot with an empty events array**.
 Only a valid 2xx/empty ack on that probe proves the offending item is the event.
-A rejected probe retains all records; a snapshot 409 suspends device-wide revision
+That probe proves the connection and check-in, not the records. It clears the
+other events-target HTTP faults and E5010, but E5006/E5007 stays active until a
+post with records succeeds. A server that keeps rejecting records therefore
+shows the fault in Device health, can alert through the monitor and keeps the
+doubling backoff. A rejected probe retains all records; a snapshot 409 suspends device-wide revision
 allocation and requires explicit revision recovery.
 
 `EventLog::isolateRejected` only accepts its outstanding singleton ticket.

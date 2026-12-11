@@ -21,6 +21,7 @@ static void world(bool sd, bool flash, EventLog::Config config = EventLog::Confi
     g_disk.mounted = flash; g_sdDisk.mounted = sd;
     SD.cardPresent = sd;
     gSdMounted = sd; gFlashMounted = flash;
+    gSdUnavailable.store(false);
     gFlashTripsReady = flash;
     gTripFS = sd ? static_cast<fs::FS*>(&SD) : static_cast<fs::FS*>(&LittleFS);
     SD.dirs.clear(); LittleFS.dirs.clear();
@@ -375,5 +376,23 @@ int main() {
     assert(std::strstr(batch.events[3], "\"code\":2009,"));
     xSemaphoreGive(gFsMutex);
     std::puts("Journal #811: failed shutdown seal retries until queued records drain and seal passed");
+    // A capacity-query failure latches SD off even though its mount remains.
+    // Existing card segments must not make a healthy flash shutdown fail.
+    world(true, true);
+    submit(); serviceJournal();
+    assert(g_sdDisk.files.count("/diag/seg-00000001.open"));
+    SD.cardPresent = false;
+    (void)fsFreeBytes();
+    assert(gSdUnavailable.load() && gSdMounted);
+    submit(); serviceJournal();
+    g_taskDelayHook = [](uint32_t) { if (!g_lockDepth) serviceJournal(); };
+    PMU.vbusIn = false;
+    try { powerOffForVbus("idle_battery"); assert(false); } catch (const PoweredOff&) {}
+    assert(gJournalSealDone && gJournalSealOk && gJournalSealStalls == 0);
+    assert(gJournal.stats().queued == 0);
+    assert(g_disk.files.count("/diag/seg-00000001.ready"));
+    for (const auto& line : Serial.log)
+        assert(line.find("shutdown drain/seal incomplete") == std::string::npos);
+    std::puts("Journal: latched unavailable SD skips seal, healthy LittleFS shutdown completes without warning passed");
     return 0;
 }

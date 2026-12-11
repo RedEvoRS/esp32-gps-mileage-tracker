@@ -9,6 +9,7 @@
 static std::vector<std::string> requests;
 static std::vector<std::string> cardLifecycle;
 static std::vector<std::string> failedCardLifecycle;
+static std::vector<std::string> transportRecovery;
 static void collect() {
     for (size_t i = 0; i < g_httpBodies.size(); ++i)
         if (g_httpUrls[i].find("/v1/device-events") != std::string::npos &&
@@ -69,6 +70,106 @@ static size_t logLines(const char* text) {
     return std::count_if(Serial.log.begin(), Serial.log.end(), [text](const std::string& line) {
         return line.find(text) != std::string::npos;
     });
+}
+static uint64_t snapshotRevision(const std::string& body) {
+    return std::stoull(body.substr(body.find("\"status_sequence\":") + 18));
+}
+static void recoveryCheckins() {
+    for (int status : {-1, 401, 413, 400, 409, 503, 302, 200}) {
+        uploadWorld();
+        unsigned code = status < 0 ? 5003 : status == 401 ? 5004 : status == 413 ? 5005 :
+                        status == 400 ? 5006 : status == 409 ? 5007 : status == 503 ? 5008 : status == 200 ? 5010 : 5009;
+        eventHttpFault(status, status == 200 ? "parse" : nullptr);
+        serviceJournal();
+        drainEvents();
+        assert(!eventCondition(code).episode && !eventSnapshotChanged() && !gEventRetry.delay);
+        assert(g_httpBodies.size() == 3); // initial batch, empty recovery, clear record
+        assert(eventCount(g_httpBodies[1]) == 0 && backlog().records == 0);
+        assert(g_httpBodies[0].find("\"active\":[{\"code\":" + std::to_string(code)) != std::string::npos);
+        assert(g_httpBodies.back().find("\"active\":[]") != std::string::npos);
+        assert(snapshotRevision(g_httpBodies[1]) == snapshotRevision(g_httpBodies[0]) + 1);
+        assert(snapshotRevision(g_httpBodies[2]) == snapshotRevision(g_httpBodies[1]));
+        if (status == -1) transportRecovery = g_httpBodies;
+    }
+    // Empty recovery requests also get a fresh clear snapshot.
+    uploadWorld(); eventHttpFault(503); serviceJournal();
+    assert(readBatch()); assert(eventLock());
+    assert(gJournal.acknowledge(batch, batch.ids, batch.count)); eventUnlock();
+    drainEvents();
+    assert(g_httpBodies.size() == 2 && eventCount(g_httpBodies[0]) == 0);
+    assert(g_httpBodies.back().find("\"active\":[]") != std::string::npos);
+
+    for (int blocked = 0; blocked < 4; ++blocked) {
+        uploadWorld(); eventHttpFault(503); serviceJournal();
+        g_httpResponseHook = [blocked] {
+            if (blocked == 0) trip();
+            if (blocked == 1) gNetHold = true;
+            if (blocked == 2) gNetAbort = true;
+            if (blocked == 3) g_millis += kDrainMs;
+        };
+        drainEvents(); assert(g_httpRequests == 1);
+        assert(eventSnapshotChanged()); // deferred clear remains due next tick
+    }
+    // A failed follow-up stops immediately and keeps independent backoff.
+    uploadWorld(); eventHttpFault(503); serviceJournal();
+    gNetRetryMs = 240000;
+    g_httpResponseHook = [] { if (g_httpRequests == 2) g_httpCode = 503; };
+    drainEvents(); assert(g_httpRequests == 2 && gEventRetry.delay == 60000);
+    assert(eventCondition(5008).episode && gNetRetryMs == 240000);
+    drainEvents(); assert(g_httpRequests == 2);
+
+    // Clearing the events target cannot clear the same trip-target fault.
+    uploadWorld(); eventHttpFault(503);
+    gNetFaults.event(Code::UPLOAD_SERVER_FAILED, millis()).enumeration("target", "trip").integer("http_status", 503).condition(true);
+    serviceJournal(); drainEvents();
+    assert(!eventCondition(5008).episode);
+    assert(g_httpBodies.back().find("\"active\":[{\"code\":5008,") != std::string::npos);
+    std::puts("Event upload: all transport/ack recovery check-ins, two revisions, empty posts, bounds, backoff and trip-target isolation passed");
+}
+static bool activeHas(const std::string& body, unsigned code) {
+    size_t start = body.find("\"active\":["), end = body.find("],\"observed\":", start);
+    assert(start != std::string::npos && end != std::string::npos);
+    return body.substr(start, end - start).find("{\"code\":" + std::to_string(code) + ",") != std::string::npos;
+}
+// #896: a successful empty probe proves the connection and check-in, not the
+// records, so the rejection it confirmed stays active and keeps its backoff.
+static void rejectionProbes() {
+    for (int rejected : {400, 409}) {
+        unsigned kept = rejected == 400 ? 5006 : 5007;
+        uploadWorld(); records(3); gEventRetry.maxEvents = 1;
+        g_httpResponseHook = [rejected] { g_httpCode = eventCount(g_httpLastBody) ? rejected : 200; };
+        uint32_t delay = 60000;
+        for (unsigned round = 0; round < 3; ++round) {
+            auto before = g_httpRequests;
+            drainEvents();
+            assert(g_httpRequests == before + 2); // record, then empty probe; no follow-up
+            assert(eventCondition(kept).episode && gEventRetry.delay == delay);
+            // From the second round on, the accepted probe reports the rejection.
+            assert(activeHas(g_httpBodies.back(), kept) == (round > 0));
+            g_millis += gEventRetry.delay; delay *= 2;
+        }
+        assert(gJournal.stats().dropped == 3);
+        // A post with records clears it and refreshes the check-in in the same drain.
+        g_httpResponseHook = nullptr; g_httpCode = 200;
+        drainEvents();
+        assert(!eventCondition(kept).episode && !gEventRetry.delay && !eventSnapshotChanged());
+        assert(!activeHas(g_httpBodies.back(), kept) && backlog().records == 0);
+    }
+    // A probe after a connection fault clears that fault and sends one newer
+    // check-in that still lists the confirmed rejection.
+    uploadWorld(); records(2); g_httpCode = -1; drainEvents();
+    assert(eventCondition(5003).episode);
+    gEventRetry.maxEvents = 1; g_millis += gEventRetry.delay; g_httpCode = 200;
+    g_httpResponseHook = [] { g_httpCode = eventCount(g_httpLastBody) ? 400 : 200; };
+    auto before = g_httpRequests; drainEvents();
+    assert(g_httpRequests == before + 3); // record, probe, newer check-in
+    assert(!eventCondition(5003).episode && eventCondition(5006).episode);
+    const auto& probe = g_httpBodies[g_httpBodies.size() - 2];
+    const auto& checkin = g_httpBodies.back();
+    assert(eventCount(checkin) == 0 && snapshotRevision(checkin) == snapshotRevision(probe) + 1);
+    assert(activeHas(probe, 5003) && !activeHas(checkin, 5003) && activeHas(checkin, 5006));
+    assert(gEventRetry.delay == 60000);
+    std::puts("Event upload #896: rejection probes keep E5006/E5007 active with growing backoff; other events faults still clear passed");
 }
 static void rebootStores(bool sd) {
     gSdMounted = g_sdDisk.mounted = SD.cardPresent = sd;
@@ -436,6 +537,7 @@ int main(int argc, char** argv) {
         uploadWorld(); records(3); gEventRetry.maxEvents = 1;
         g_httpResponseHook = [rejected] { g_httpCode = eventCount(g_httpLastBody) ? rejected : 200; };
         drainEvents(); assert(g_httpRequests == 2);
+        assert(eventCondition(rejected == 400 ? 5006 : 5007).episode); // #896
         assert(g_sdDisk.files.count("/diag/rejected"));
         gJournal.~EventLog(); new (&gJournal) EventLog(&gSdJournalFs, &gFlashJournalFs, uploadJournalConfig(&gRevisionState));
         assert(gJournal.begin(gJournalBoot.id, 1, "test-reopen"));
@@ -459,13 +561,12 @@ int main(int argc, char** argv) {
     g_millis += kHeartbeatMs - 1; netCycle(); assert(g_httpRequests == 0);
     ++g_millis; netCycle(); assert(g_httpRequests == 1 && eventCount(g_httpBodies[0]) == 0);
     netCycle(); assert(g_httpRequests == 1);
-    // A recovery must refresh the frozen snapshot on the next awake tick even
-    // after its clear event was already drained with the previous snapshot.
+    // Recovery publishes a newer clear snapshot in this same drain.
     uploadWorld(); records(1); g_httpCode = 503; drainEvents();
     g_millis += gEventRetry.delay; g_httpCode = 200; drainEvents();
-    assert(backlog().records == 0 && eventSnapshotChanged());
+    assert(backlog().records == 0 && !eventSnapshotChanged());
     auto recoveryRequests = g_httpRequests; netCycle();
-    assert(g_httpRequests == recoveryRequests + 1 && !eventSnapshotChanged());
+    assert(g_httpRequests == recoveryRequests && !eventSnapshotChanged());
     uploadWorld(); g_httpCode = 503; netCycle(); assert(gEventRetry.delay);
     auto scans = WiFi.scans; netCycle(); assert(WiFi.scans == scans);
     uploadWorld(); records(2); WiFi.scanSsids.clear(); netCycle();
@@ -562,6 +663,8 @@ int main(int argc, char** argv) {
     assert(g_httpRequests >= 1 && backlog().records == 0);
     assert(logLines("Remove DIAGNOSTICS_ENROLLMENT_ID and DIAGNOSTICS_STATUS_HIGH_WATER from secrets.h and reflash") == 1);
     std::puts("Event upload #805: enrollment defers preload, skips gNetAbort, protects bounded commit, consumes ID on save and warns on NVS failure passed");
+    recoveryCheckins();
+    rejectionProbes();
     collect();
     if (debugMode()) {
         assert(gEventHeapReported && logLines("Heap:") == 0); // no repeated post-attempt reports
@@ -571,6 +674,7 @@ int main(int argc, char** argv) {
     if (argc > 1) for (const auto& body : requests) std::printf("REQUEST %s\n", body.c_str());
     if (argc > 1) for (const auto& body : cardLifecycle) std::printf("CARD_CYCLE %s\n", body.c_str());
     if (argc > 1) for (const auto& body : failedCardLifecycle) std::printf("FAILED_CARD %s\n", body.c_str());
+    if (argc > 1) for (const auto& body : transportRecovery) std::printf("TRANSPORT_RECOVERY %s\n", body.c_str());
     std::printf("Event upload: %zu complete firmware requests; PSRAM Batch=%zu request=%zu snapshot=%zu ack=%zu bytes\n",
         requests.size(), sizeof(gEventBuffers->batch), sizeof(gEventBuffers->request), sizeof(gEventBuffers->snapshot), sizeof(gEventBuffers->ack));
     std::printf("PSRAM observations=%zu copy=%zu workspace=%zu bytes (host ABI)\n",
