@@ -75,10 +75,12 @@ static void testGuard() {
     serviceChargeTemp(); // Wire has yet to start.
     REQUIRE(bmeTransactions == 0 && Wire.begins == 0 && std::isnan(gChargeAirC));
     REQUIRE(gChargeState == pmu_read::ChargeState::Charging);
+    REQUIRE(linesContaining("Charge guard: using die only.") == 1);
     beginProductionDisplay();
     gChargeAirPowered = false;
     chargeTick(); // Wire is ready but the rail setup was unconfirmed.
     REQUIRE(bmeTransactions == 0 && std::isnan(gChargeAirC));
+    REQUIRE(linesContaining("Charge guard: using die only.") == 1);
     REQUIRE(Wire.begins == 1 && Wire.ends == 0 && Wire.timeout == 10);
     REQUIRE(Wire.sda == 17 && Wire.scl == 18);
 
@@ -127,15 +129,15 @@ static void testGuard() {
     has(codeRows(rows, 2004).front(), "\"transition\":\"clear\"");
     has(codeRows(rows, 2005).front(), "\"transition\":\"clear\"");
     REQUIRE(std::isnan(gChargeAirC) && !gChargePauseRequested);
-    REQUIRE(linesContaining("using die only") == 1);
+    REQUIRE(linesContaining("using die only") == 2);
     chargeTick();
-    REQUIRE(bmeTransactions == starts + 2 && linesContaining("using die only") == 1);
+    REQUIRE(bmeTransactions == starts + 2 && linesContaining("using die only") == 2);
 
     bmeMissing = false;
     setAirRaw(0); // below the BME280's allowed range
     chargeTick();
     REQUIRE(std::isnan(gChargeAirC) && !gChargePauseRequested);
-    REQUIRE(linesContaining("using die only") == 1 && linesContaining("using both sensors") == 1);
+    REQUIRE(linesContaining("using die only") == 2 && linesContaining("using both sensors") == 1);
     setAirRaw(519888);
     chargeTick();
     REQUIRE(linesContaining("using both sensors") == 2);
@@ -296,8 +298,45 @@ static void testDebugTiming() {
     REQUIRE(bmeConversions == 2);
 }
 
+static void testBootWithoutAir() {
+    // BME280 missing from power-on: prints the die-only line once at boot,
+    // does not repeat while missing, and still reports later sensor changes.
+    prepare(); beginProductionDisplay(); gChargeAirPowered = true;
+    bmeMissing = true;
+    serviceChargeTemp();
+    REQUIRE(std::isnan(gChargeAirC) && gChargeState == pmu_read::ChargeState::Charging);
+    REQUIRE(linesContaining("Charge guard: using die only.") == 1);
+    REQUIRE(linesContaining("Charge guard: die 30.0 C (battery ~21 C), charging on.") == 1);
+    chargeTick();
+    REQUIRE(linesContaining("Charge guard: using die only.") == 1);
+    bmeMissing = false;
+    chargeTick();
+    REQUIRE(linesContaining("Charge guard: using both sensors.") == 1);
+    bmeMissing = true;
+    chargeTick();
+    REQUIRE(linesContaining("Charge guard: using die only.") == 2);
+
+    // Cold-start unreadable die with air missing stays quiet during retry grace,
+    // then prints die-only once die becomes plausible and no-usable if die drops.
+    prepare(); beginProductionDisplay(); gChargeAirPowered = true;
+    bmeMissing = true;
+    PMU.dieC = 385.7f;
+    serviceChargeTemp();
+    REQUIRE(!gChargeFirstResolved);
+    REQUIRE(linesContaining("Charge guard: using die only.") == 0);
+    REQUIRE(linesContaining("Charge guard: no usable sensor readings.") == 0);
+    PMU.dieC = 30.0f;
+    g_millis = gChargeCheckT0 + CHG_FIRST_RETRY_MS;
+    serviceChargeTemp();
+    REQUIRE(gChargeFirstResolved && linesContaining("Charge guard: using die only.") == 1);
+    PMU.dieC = 385.7f;
+    chargeTick();
+    REQUIRE(linesContaining("Charge guard: no usable sensor readings.") == 1);
+}
+
 int main() {
     testGuard();
+    testBootWithoutAir();
     testUnreadableDieWithAir();
     testUnreadableDieStartupWithAir();
     testDebugLog();

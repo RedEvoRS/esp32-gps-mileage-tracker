@@ -41,14 +41,11 @@ contact services outside it:
 
 ## Where it's at
 
-**Current versions:** firmware **v1.14** · server **v1.31**
+**Current versions:** firmware **v1.15** · server **v1.31**
 
 The tracker and server have been in daily use since **v1.00**. The firmware side is mostly completed and most of the work now is going into the server side of things. Later fixes
 are listed on the
 [releases page](https://github.com/RedEvoRS/esp32-gps-mileage-tracker/releases).
-
-Still unproven on the Supreme: trips that end in a parking garage. Open work is tracked in
-[GitHub issues](https://github.com/RedEvoRS/esp32-gps-mileage-tracker/issues).
 
 **Have the older T-Beam V1.2?** This project started on the LilyGO TTGO
 T-Beam V1.2 (ESP32 + NEO-M8N) and no longer supports it. Its last firmware

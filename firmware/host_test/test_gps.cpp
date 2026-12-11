@@ -161,7 +161,7 @@ static void resetWorld() {
     gGpsConfig.state = GPS_CONFIG_DONE;
     gNavPvtWaitMs = uint32_t(0 - NAV_PVT_FALLBACK_MS - 1);
     gDistanceContinuous = true;
-    gState = IDLE; gResumeFixes = 0; gTripPath[0] = 0; gTripWriteFailed = false;
+    gState = IDLE; gResumeFixes = 0; resumeBufReset(); gTripPath[0] = 0; gTripWriteFailed = false;
     gPendCount = gPendHead = 0; armBufReset(); gHaveLastFix = false;
     gClockSet = false; gVbusLost = false;
     gVbusRetry = VbusRetry::None; gVbusRetryMs = gVbusOffReadMs = 0;
@@ -1127,8 +1127,9 @@ int main(int argc, char** argv) {
         CHECK(gState == IDLE && gLastFixMonoMs - coolT0 == COOL_MS &&
               gCoolT0 == coolT0 && gTripMeters == meters,
               "garage noise finalizes at the original five-minute deadline with unchanged distance");
-        CHECK(trkpts(g_disk.files[path]).size() == 60 + kCooldownSeconds + 1 && g_disk.files[path].find("</gpx>") != std::string::npos,
-              "all trusted cooldown fixes including noisy ones are still written");
+        CHECK(trkpts(g_disk.files[path]).size() == 60 + 1 + 8 * (kCooldownSeconds / 10) &&
+              g_disk.files[path].find("</gpx>") != std::string::npos,
+              "stopped cooldown fixes are written while noisy >2 mph fixes are dropped");
         dump("G31");
     }
 
@@ -1272,6 +1273,181 @@ int main(int argc, char** argv) {
               g_disk.files[path].find("</gpx>") != std::string::npos,
               "a stop beyond five minutes leaves one closed trip via cooldown, without triggering fix-loss");
         dump("G36");
+    }
+
+    printf("G39 in-trip-trusted parked bursts within 30 m never resume or write points (#897, #898)\n");
+    for (int mode = 0; mode < 2; ++mode) {
+        const int sAcc = mode == 0 ? 600 : 200;        // >0.5 m/s or <=0.5 m/s
+        const uint32_t hAcc = mode == 0 ? 2000 : 7000; // <=5 m or >5 m (both pass in-trip gate)
+        resetWorld(); run(15, 60, true, false, 100);
+        const auto path = std::string(gTripPath);
+        const double meters = gTripMeters;
+        run(0, 1, true, false, 100);
+        const auto coolT0 = gCoolT0;
+        const double parkedLat = gLat;
+        // Bounded position wander, with misleading in-trip-trusted speed.
+        run(3.0f, 6, true, false, sAcc, false, 3, 1, hAcc);
+        CHECK(gState == COOLDOWN && gResumeFixes == 6 && gCoolT0 == coolT0 &&
+              trkpts(g_disk.files[path]).size() == 61,
+              "burst of 6 start-untrusted moving fixes neither resumes nor writes points");
+        gLat = parkedLat;
+        run(0, 4, true, false, sAcc, false, 3, 1, hAcc);
+        CHECK(gState == COOLDOWN && gCoolT0 == coolT0 &&
+              trkpts(g_disk.files[path]).size() == 65 &&
+              g_disk.files[path].find("</trkseg><trkseg>") != std::string::npos,
+              "stopped fixes after >5 s of dropped noise still write and start a new segment");
+        for (int i = 1; i < kCooldownSeconds / 10; ++i) {
+            run(3.0f, 6, true, false, sAcc, false, 3, 1, hAcc);
+            gLat = parkedLat;
+            run(0, 4, true, false, sAcc, false, 3, 1, hAcc);
+        }
+        CHECK(gState == IDLE && gLastFixMonoMs - coolT0 == COOL_MS &&
+              gCoolT0 == coolT0 && gTripMeters == meters,
+              "garage noise bursts finalize at the original five-minute deadline");
+        const auto pts = trkpts(g_disk.files[path]);
+        bool allStopped = pts.size() == 61 + 4 * (kCooldownSeconds / 10);
+        for (size_t i = 60; i < pts.size(); ++i) allStopped &= field(pts[i], "speed") == "0.00";
+        CHECK(allStopped && g_disk.files[path].find("</gpx>") != std::string::npos,
+              "only stopped cooldown fixes are recorded; zero >2 mph garage points written");
+        dump(mode == 0 ? "G39_sacc" : "G39_hacc");
+    }
+
+    printf("G40 cooldown holds moving fixes until in-trip-trusted displacement confirms (#897, #898)\n");
+    {
+        resetWorld(); run(15, 60, true, false, 100);
+        const auto path = std::string(gTripPath);
+        const double meters = gTripMeters;
+        run(0, 1, true, false, 100);
+        const auto coolT0 = gCoolT0;
+        // Broken run by slow fix.
+        run(10, 2, true, false, 500, false, 3, 1, 5000);
+        CHECK(gState == COOLDOWN && gResumeFixes == 2 && trkpts(g_disk.files[path]).size() == 61,
+              "two start-trusted moving fixes are held without writing to GPX");
+        run(0, 1, true, false, 800, false, 3, 1, 8000);
+        CHECK(gState == COOLDOWN && gResumeFixes == 0 && gCoolT0 == coolT0 &&
+              trkpts(g_disk.files[path]).size() == 62 &&
+              field(trkpts(g_disk.files[path]).back(), "speed") == "0.00",
+              "slow fix breaks the run, drops held fixes, and records only itself");
+        // Broken run by an accuracy failure above the in-trip gate.
+        run(10, 2, true, false, 400, false, 3, 1, 4000);
+        CHECK(trkpts(g_disk.files[path]).size() == 62, "held pair still unwritten");
+        run(10, 1, true, false, 1001, false, 3, 1, 4000);
+        CHECK(gState == COOLDOWN && gResumeFixes == 0 && gCoolT0 == coolT0 &&
+              trkpts(g_disk.files[path]).size() == 62,
+              "in-trip-untrusted moving fix drops the held pair and writes nothing");
+        // Broken run by in-trip-untrusted fix.
+        run(10, 2, true, false, 400, false, 3, 1, 4000);
+        run(10, 1, true, false, 1500, false, 3, 1, 4000);
+        CHECK(gState == COOLDOWN && gResumeFixes == 0 && gCoolT0 == coolT0 &&
+              trkpts(g_disk.files[path]).size() == 62,
+              "in-trip-untrusted fix also drops the held pair");
+        // Genuine resume after >5 s without written fixes writes all 3 held fixes
+        // in order with exactly one segment break before the first held fix.
+        run(12, 2, true, false, 500, false, 3, 1, 5000);
+        CHECK(gState == COOLDOWN && gResumeFixes == 2 && trkpts(g_disk.files[path]).size() == 62,
+              "two start-trusted boundary fixes stay held before confirmation");
+        run(12, 1, true, false, 500, false, 3, 1, 5000);
+        const auto& d = g_disk.files[path];
+        const auto pts = trkpts(d);
+        const size_t seg = d.find("</trkseg><trkseg>");
+        CHECK(gState == ACTIVE && gTripMeters == meters && pts.size() == 65,
+              "third start-trusted fix confirms resume, writes all 3 held fixes, keeps firmware distance unchanged");
+        CHECK(seg != std::string::npos && d.find("</trkseg><trkseg>", seg + 1) == std::string::npos &&
+              trkpts(d.substr(0, seg)).size() == 62,
+              "segment break appears once before the first flushed held fix");
+        CHECK(pts.size() == 65 && field(pts[62], "speed") == "12.00" &&
+              field(pts[63], "speed") == "12.00" && field(pts[64], "speed") == "12.00" &&
+              field(pts[62], "time") < field(pts[63], "time") &&
+              field(pts[63], "time") < field(pts[64], "time"),
+              "flushed held fixes preserve chronological order and speeds");
+        run(12, 1, true, false, 100);
+        CHECK(gTripMeters > meters + 11 && gTripMeters < meters + 13,
+              "firmware distance re-baselines at the confirming fix");
+        // A later stop starts a fresh cooldown; expiry beats a 3rd confirming fix.
+        run(0, 1, true, false, 100);
+        const auto cool2 = gCoolT0;
+        CHECK(gState == COOLDOWN && cool2 > coolT0, "later stop starts a fresh cooldown");
+        run(0, kCooldownSeconds - 3, true, false, 100);
+        const size_t beforeHold = trkpts(g_disk.files[path]).size();
+        run(12, 2, true, false, 100);
+        CHECK(gState == COOLDOWN && trkpts(g_disk.files[path]).size() == beforeHold,
+              "held fixes near deadline remain unwritten");
+        run(12, 1, true, false, 100);
+        CHECK(gState == IDLE && gLastFixMonoMs - cool2 == COOL_MS &&
+              trkpts(g_disk.files[path]).size() == beforeHold &&
+              g_disk.files[path].find("</gpx>") != std::string::npos,
+              "cooldown deadline beats the third resume fix and drops all held fixes");
+        dump("G40");
+    }
+
+    printf("G41 RMC-only speed fallback still resumes cooldown on 3 moving fixes and drops broken runs\n");
+    {
+        resetWorld();
+        g_millis = NAV_PVT_FALLBACK_MS + 1000;
+        serviceGpsSpeedFallback();
+        CHECK(gSpeedFallback, "entered RMC-only fallback without NAV-PVT");
+        gT = 16;
+        run(15, 60);
+        const auto path = std::string(gTripPath);
+        const double meters = gTripMeters;
+        run(0, 1);
+        const auto coolT0 = gCoolT0;
+        run(12, 2);
+        CHECK(gState == COOLDOWN && gResumeFixes == 2 && trkpts(g_disk.files[path]).size() == 61,
+              "fallback holds moving cooldown fixes before resume confirms");
+        run(0, 1);
+        CHECK(gState == COOLDOWN && gResumeFixes == 0 && gCoolT0 == coolT0 &&
+              trkpts(g_disk.files[path]).size() == 62,
+              "fallback drops broken run and records stopped fix");
+        run(12, 2);
+        CHECK(gState == COOLDOWN && trkpts(g_disk.files[path]).size() == 62,
+              "two fallback moving fixes remain held");
+        run(12, 1);
+        CHECK(gState == ACTIVE && gTripMeters == meters && trkpts(g_disk.files[path]).size() == 65,
+              "third fallback moving fix confirms resume and writes all 3 held fixes");
+        run(12, 1);
+        CHECK(gTripMeters > meters + 11 && gTripMeters < meters + 13,
+              "fallback resume keeps the same firmware distance re-baseline");
+        endTrip();
+        dump("G41");
+    }
+
+    printf("G42 displacement holds a slow drive-off, bounded wander and buffer overflow\n");
+    {
+        resetWorld(); run(15, 60, true, false, 100); run(0, 1, true, false, 100);
+        const auto path = std::string(gTripPath);
+        const auto deadline = gCoolT0;
+        const double parkedLat = gLat;
+        const double meters = gTripMeters;
+        // Report 3 m/s while wandering within a small radius for >64 epochs.
+        for (size_t i = 0; i < RESUME_CAPACITY; ++i) {
+            gLat = parkedLat + (i % 2 ? 4.0 : -4.0) / 111320.0;
+            run(3, 1, true, false, 800, false, 3, 1, 8000);
+        }
+        CHECK(gState == COOLDOWN && gResumeCount == RESUME_CAPACITY &&
+              trkpts(g_disk.files[path]).size() == 61 && gCoolT0 == deadline,
+              "64 trusted moving fixes inside the radius stay held without extending the deadline");
+        gLat = parkedLat;
+        run(3, 1, true, false, 800, false, 3, 1, 8000);
+        CHECK(gState == COOLDOWN && gResumeCount == 1 && gResumeFixes == 1 &&
+              gCoolT0 == deadline && trkpts(g_disk.files[path]).size() == 61,
+              "overflow discards the whole run and retains only the current fix, never writing noise");
+        gLat = parkedLat;
+        run(0, 1, true, false, 800, false, 3, 1, 8000);
+        // About 5 mph, all fixes fail the start gate but pass the in-trip gate.
+        run(2.3f, 13, true, false, 800, false, 3, 1, 8000);
+        CHECK(gState == COOLDOWN && gResumeCount == 13 &&
+              trkpts(g_disk.files[path]).size() == 62,
+              "13 consecutive fixes just inside 30 m stay held despite satisfying the count");
+        run(2.3f, 1, true, false, 800, false, 3, 1, 8000);
+        const auto pts = trkpts(g_disk.files[path]);
+        CHECK(gState == ACTIVE && gResumeCount == 0 && pts.size() == 76 && gTripMeters == meters,
+              "in-trip-only accuracy resumes beyond 30 m and writes the whole 14-fix run");
+        bool ordered = pts.size() == 76;
+        for (size_t i = 63; i < pts.size(); ++i)
+            ordered &= field(pts[i-1], "time") < field(pts[i], "time");
+        CHECK(ordered, "the extended confirmation window flushes chronologically without duplicates");
+        endTrip(); dump("G42");
     }
 
     printf(g_fail ? "\n%d FAILED\n" : "\nALL PASS\n", g_fail);
