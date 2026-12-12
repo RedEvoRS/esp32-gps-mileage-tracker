@@ -276,12 +276,11 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   A read-only FAT32 check before the first write rejects damaged cards with
   E4011 and keeps trips and diagnostics on LittleFS if available. Within its
   96-read / 20 s budget it compares FAT copy 2 with copy 1 for each FAT sector
-  it reads (skipped for one FAT or mirroring off), then follows the chains of
-  the files in `/diag` and `/trips` for free, invalid and shared clusters.
-  One differing FAT sector with at most eight differing entries is allowed
-  for interrupted mirror writes. A valid early EOC is allowed for an
-  interrupted truncation with a stale directory size. These allowances can
-  hide small real damage; a longer interrupted delete can still be refused.
+  it reads (skipped for one FAT or mirroring off; one differing sector is
+  tolerated as an interrupted FAT 1 / FAT 2 flush, two fail), then follows the
+  chains of the files in `/diag` and `/trips` for free and shared clusters and
+  for a second file that ends early (one is tolerated as an interrupted
+  truncation).
   A mounted card rejected during setup gets 500 ms after unmount before
   power is cut. Both trip stores require a readable `/trips` directory.
   LittleFS can still hold the diagnostic journal if its trip directory fails.

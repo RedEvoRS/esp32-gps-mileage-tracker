@@ -1630,22 +1630,26 @@ could not be read), `invalid_bpb` (invalid volume layout), `fat_reserved`
 `diag_chain` (invalid directory allocation; `invalid_bpb` also covers a
 volume whose FAT mirroring is disabled with the second copy active, which
 FatFs would write through the stale first copy). `fat_copies_differ` means
-the two FAT copies differ in more than eight entries of one sector, or in
-two distinct sectors the check read. A single sector with at most eight
-differing entries is allowed because a power cut can interrupt the writes
-between copies. This can hide small real corruption; a longer interrupted
-delete can still exceed the allowance. `file_chain` means a
-file in `trips/` or `diag/` has data but no chain, a chain that runs into a
-free, reserved or invalid entry, loops, or two chains that share a cluster.
-A valid end of chain before the stored size is allowed because truncation
-can update the FAT before the directory size; genuinely premature ends
-therefore go undetected. A card that shows either reason once after a power
-loss deserves a PC check but may be recoverable. The check
-reads at most 96 sectors within 20 s, and each FAT sector costs two reads
-because of the copy comparison. It cannot see damage in FAT sectors it does
-not read, clusters marked in use that no file owns, or files past the
-budget. It skips the copy comparison on a one-FAT card and on a card with
-FAT mirroring switched off. Running out of either budget alone lets startup
+the second copy of the file allocation table (FAT) disagrees with the first
+in **two or more** FAT sectors the check read. The tracker writes each FAT
+sector to both copies one after the other, a few milliseconds apart, so a
+power cut, reset or pulled card between the two writes leaves exactly one
+sector with differences, with any number of entries (a long trip's deleted
+chain can fill a whole sector). The check therefore tolerates one differing
+sector, which FatFs rewrites on its next write there, and fails only when a
+second one differs too. `file_chain` means a file in `trips/` or `diag/`
+has data but no chain, a chain that runs into a free or reserved entry, a
+second file whose chain ends before its size does, or two chains that share a
+cluster. One file whose chain ends cleanly before its size does is
+tolerated, because the trip repair shortens a file by writing the new end
+of chain before the new size, and a cut in between leaves that. The same
+cuts can leave a duplicate directory entry during a rename, which the check
+does not exempt. The check reads at most 96 sectors within 20 s, and each FAT
+sector costs two reads because of the copy comparison. It cannot see damage in
+FAT sectors it does not read, clusters marked in use that no file owns, files
+past the budget, or a lost or reverted write that is confined to one FAT
+sector. It skips the copy comparison on a one-FAT card and on a card with FAT
+mirroring switched off. Running out of either budget alone lets startup
 proceed. If internal flash also fails, degraded startup keeps E4011 in the
 bounded RAM queue with the display asleep and no uploads, so only the
 serial warning shows it.
