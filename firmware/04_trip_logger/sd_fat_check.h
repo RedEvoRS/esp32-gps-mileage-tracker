@@ -116,9 +116,9 @@ public:
         if (result != SdFatCheck::Passed || unverified_) return result;
         // Then the files. /diag holds only a few journal files, so it goes
         // first; /trips takes whatever budget is left.
-        if (diagFound_) result = files(diag_, SdFatCheck::DiagChain);
+        if (diagFound_) result = files(diag_, SdFatCheck::DiagChain, false);
         if (result != SdFatCheck::Passed || unverified_) return result;
-        if (tripsFound_) result = files(trips_, SdFatCheck::TripsChain);
+        if (tripsFound_) result = files(trips_, SdFatCheck::TripsChain, true);
         return result;
     }
 
@@ -282,14 +282,42 @@ private:
     // normal after a power cut. A chain that runs into a free or reserved
     // entry, or reuses a cluster, is not.
     //
-    // Shortening a file is the reverse: the trip repair truncates a trip, and
-    // FatFs writes the new end of chain and frees the tail (FAT 1, then
-    // FAT 2) and only then the directory slot with the new size. A cut in
-    // between leaves a chain that ends cleanly before the old size does.
-    // One such file is tolerated; a second one fails, as does any chain that
+    // Shortening a file is the reverse, and only /trips does it: the trip
+    // repair truncates a trip (`ftruncate`, the one `f_truncate` in the
+    // firmware), and FatFs writes the new end of chain and frees the tail
+    // (FAT 1, then FAT 2) and only then the directory slot with the new size
+    // (`f_truncate`, ff.c 4956-4983: `remove_chain` at 4979, `objsize` at 4982,
+    // stored by the later `f_sync`, 4226-4235). A cut in between leaves a chain
+    // that ends cleanly before the old size does. One such /trips file is
+    // tolerated (`mayShorten`); a second one fails, as does any chain that
     // runs into a free entry instead of ending (a truncation to zero, which
     // the repair never does, or a lost write).
-    SdFatCheck fileChain(uint32_t cluster, uint32_t size) {
+    //
+    // A /diag file never gets that allowance, because no firmware path can
+    // leave a /diag file larger than its chain. Checked against ESP-IDF
+    // v5.5.5 `components/fatfs/src/ff.c` and `vfs/vfs_fat.c`; the journal
+    // (`journal_vfs.h`) only opens with O_APPEND or O_TRUNC, writes, fsyncs
+    // and closes, and renames or unlinks whole files:
+    //  - O_TRUNC is `FA_CREATE_ALWAYS` (vfs_fat.c 320-321). `f_open` first
+    //    zeroes the slot's cluster and size in the directory window
+    //    (ff.c 3816-3818) and then calls `remove_chain` (3821). Its first
+    //    `get_fat` moves the window to a FAT sector (1198, 1092), and
+    //    `move_window` flushes the dirty directory sector first (1060-1076),
+    //    so the size is zero on the card before any cluster is freed. A cut
+    //    leaves an empty file (and perhaps leaked clusters, which no chain
+    //    reaches), never a file with its size and a shortened chain.
+    //  - O_APPEND is `FA_OPEN_ALWAYS` plus an `f_lseek` to the current size
+    //    before each write (vfs_fat.c 322-323, 455-456), which allocates nothing.
+    //    `f_write` stretches the chain (`create_chain`, ff.c 4084/4093;
+    //    FAT writes at 1605-1607) long before `f_sync` stores the larger size
+    //    (4226-4235), so the chain is longer than the size, the normal case
+    //    the check accepts above.
+    //  - `f_rename` registers the new slot, then removes the old one and
+    //    syncs (ff.c 5244, 5269-5271); `f_unlink` removes the slot (5076) before it
+    //    frees the chain (5079). Neither shortens a chain under a surviving
+    //    size.
+    // An early-ending /diag file therefore means real damage.
+    SdFatCheck fileChain(uint32_t cluster, uint32_t size, bool mayShorten) {
         if (!size) return SdFatCheck::Passed;
         if (!cluster) return SdFatCheck::FileChain; // data with no chain
         const uint64_t clusterBytes = uint64_t(sectorsPerCluster_) * kSectorBytes;
@@ -307,7 +335,7 @@ private:
                 break;
             }
             if (next >= kEndOfChain) { // ends before the size does
-                if (shortenedFile_) return SdFatCheck::FileChain;
+                if (!mayShorten || shortenedFile_) return SdFatCheck::FileChain;
                 shortenedFile_ = true;
                 break;
             }
@@ -318,7 +346,7 @@ private:
 
     // Check the chain of every file in one folder, in directory order. The
     // folder's own chain was validated by chain() before this runs.
-    SdFatCheck files(uint32_t cluster, SdFatCheck badChain) {
+    SdFatCheck files(uint32_t cluster, SdFatCheck badChain, bool mayShorten) {
         struct File { uint32_t cluster, size; };
         const uint32_t limit = directoryClusterLimit();
         for (uint32_t i = 0; i < limit; ++i) {
@@ -349,7 +377,7 @@ private:
                     staged[count++] = {(le16(slot + 20) << 16) | le16(slot + 26), le32(slot + 28)};
                 }
                 for (unsigned f = 0; f < count; ++f) {
-                    auto result = fileChain(staged[f].cluster, staged[f].size);
+                    auto result = fileChain(staged[f].cluster, staged[f].size, mayShorten);
                     if (result != SdFatCheck::Passed || unverified_) return result;
                 }
                 if (end) return SdFatCheck::Passed;

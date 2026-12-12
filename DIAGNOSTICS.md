@@ -1639,10 +1639,15 @@ chain can fill a whole sector). The check therefore tolerates one differing
 sector, which FatFs rewrites on its next write there, and fails only when a
 second one differs too. `file_chain` means a file in `trips/` or `diag/`
 has data but no chain, a chain that runs into a free or reserved entry, a
-second file whose chain ends before its size does, or two chains that share a
-cluster. One file whose chain ends cleanly before its size does is
-tolerated, because the trip repair shortens a file by writing the new end
-of chain before the new size, and a cut in between leaves that. The same
+file in `diag/` whose chain ends before its size does, a second file in
+`trips/` whose chain ends before its size does, or two chains that share a
+cluster. One trip in `trips/` whose chain ends cleanly before its size does
+is tolerated, because the trip repair shortens a trip by writing the new end
+of chain before the new size, and a cut in between leaves that. The
+journal never shortens a file under its size (rewriting a file zeroes its
+directory entry before it frees any cluster, and appends allocate clusters
+before they store the larger size), so a journal file that ends early is
+damage. The same
 cuts can leave a duplicate directory entry during a rename, which the check
 does not exempt. The check reads at most 96 sectors within 20 s, and each FAT
 sector costs two reads because of the copy comparison. It cannot see damage in

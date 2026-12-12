@@ -446,10 +446,11 @@ a card. Stage 4 has since recorded two real drives on the card.
   then the chains of the files in `diag/` and `trips/`. For each part of the
   table it reads, it also compares the card's second FAT copy with the first.
   Differences in two or more table sectors, a file whose chain runs into
-  free space, a second file whose chain ends before its size does, or two
-  files that share space, fail the check. One differing sector and one
-  shortened file are tolerated, because a power cut or reset in the middle of
-  one normal update leaves exactly that and the next write repairs it. The
+  free space, a journal file in `diag/` whose chain ends before its size
+  does, a second such trip in `trips/`, or two files that share space, fail
+  the check. One differing sector and one shortened trip are tolerated,
+  because a power cut or reset in the middle of one normal update leaves
+  exactly that and the next write repairs it. The
   check cannot find every problem: it only looks at the table sectors and
   files it reaches within the budget, which on a card with many queued trips
   may not be all of them. If the budget runs out first, the card is used as

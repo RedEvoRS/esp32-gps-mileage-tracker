@@ -232,6 +232,24 @@ static void testInterruptedUpdates() {
         cut.fatCopy(2, 100, 101);
         assert(checkSdFat(cut) == SdFatCheck::FileChain);
     }
+    // Only /trips may end early. No firmware path shortens a journal file's
+    // chain under its old size (O_TRUNC zeroes the slot first), so the same
+    // shape in /diag is damage, whether or not the FAT copies agree.
+    for (int pair : {0, 1}) {
+        Card journal = healthyFiles(); // EVENTS.LOG needs 2 clusters, 500 -> 501
+        journal.fatCopy(1, 500, 0x0fffffff);
+        journal.fatCopy(1, 501, 0);
+        if (pair) {
+            journal.fatCopy(2, 500, 0x0fffffff);
+            journal.fatCopy(2, 501, 0);
+        }
+        assert(checkSdFat(journal) == SdFatCheck::FileChain);
+    }
+    // A journal file that ended early next to a tolerated trip: still damage.
+    Card both = healthyFiles();
+    both.fat(500, 0x0fffffff);
+    both.fat(101, 0x0fffffff);
+    assert(checkSdFat(both) == SdFatCheck::FileChain);
     // A truncation to one cluster less, the slot then updated: healthy.
     Card done = healthyFiles();
     file(done.edit(clusterSector(7)), "T000001 GPX", 100, 2 * kClusterBytes - 5);
@@ -287,6 +305,11 @@ static void testFileChains() {
         {"free last cluster", [](Card& c) { c.fat(102, 0); }, SdFatCheck::FileChain},
         // One file may end early (an interrupted truncation); two may not.
         {"two files end early", [](Card& c) { c.fat(101, 0x0fffffff); c.fat(300, 0x0fffffff); },
+         SdFatCheck::FileChain},
+        // /diag never gets the allowance, even as the only early end.
+        {"a journal file ends early", [](Card& c) { c.fat(500, 0x0fffffff); },
+         SdFatCheck::FileChain},
+        {"a journal file ends early (high EOC)", [](Card& c) { c.fat(500, 0x0ffffff8); },
          SdFatCheck::FileChain},
         {"two files end early (high EOC)",
          [](Card& c) { c.fat(100, 0x0ffffff8); c.fat(300, 0x0ffffff8); }, SdFatCheck::FileChain},
