@@ -1630,14 +1630,17 @@ could not be read), `invalid_bpb` (invalid volume layout), `fat_reserved`
 `diag_chain` (invalid directory allocation; `invalid_bpb` also covers a
 volume whose FAT mirroring is disabled with the second copy active, which
 FatFs would write through the stale first copy). `fat_copies_differ` means
-the second copy of the file allocation table (FAT) disagrees with the first
-in a sector the check read. The tracker always writes both together, so a
-difference means the card lost or misplaced a write. `file_chain` means a
+the two FAT copies differ in more than eight entries of one sector, or in
+two distinct sectors the check read. A single sector with at most eight
+differing entries is allowed because a power cut can interrupt the writes
+between copies. This can hide small real corruption; a longer interrupted
+delete can still exceed the allowance. `file_chain` means a
 file in `trips/` or `diag/` has data but no chain, a chain that runs into a
-free or reserved entry or ends before its size does, or two chains that
-share a cluster. A power cut inside the few milliseconds of a FAT update or a
-file rename can leave the same marks, so a card that shows either reason
-once after a power loss deserves a PC check but may be recoverable. The check
+free, reserved or invalid entry, loops, or two chains that share a cluster.
+A valid end of chain before the stored size is allowed because truncation
+can update the FAT before the directory size; genuinely premature ends
+therefore go undetected. A card that shows either reason once after a power
+loss deserves a PC check but may be recoverable. The check
 reads at most 96 sectors within 20 s, and each FAT sector costs two reads
 because of the copy comparison. It cannot see damage in FAT sectors it does
 not read, clusters marked in use that no file owns, or files past the

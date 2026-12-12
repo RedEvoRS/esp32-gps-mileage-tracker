@@ -39,6 +39,15 @@ constexpr unsigned kMaxRanges = 32;
 // for FAT reads while their chains are followed.
 constexpr unsigned kSlotsPerSector = kSectorBytes / 32;
 constexpr uint32_t kFatMask = 0x0fffffff;
+// One interrupted mirror flush can leave one sector different. A normal
+// allocation changes at most two entries (old tail and new EOC); freeing a
+// short chain changes one per cluster. Eight entries allows four such links
+// or 256 KiB of freed clusters on the 32 KiB-cluster card. Cluster size does
+// not change the 128 FAT32 entries per 512-byte sector. This is a bounded
+// allowance, not proof of an interrupted write: small real corruption can
+// hide in it, and freeing a longer chain can exceed it and still be refused.
+// Keep checking copy 1's chains even when its mirror difference is tolerated.
+constexpr unsigned kMaxInterruptedEntries = 8;
 constexpr uint32_t kEndOfChain = 0x0ffffff8;
 constexpr uint32_t kFirstReservedCluster = 0x0ffffff0;
 constexpr uint32_t kDirectorySectors = (65536 * 32) / kSectorBytes;
@@ -87,8 +96,8 @@ public:
         if ((extFlags & 0x80) && (extFlags & 0x0f) != 0) return SdFatCheck::InvalidBpb;
 
         // FatFs writes every change to FAT 1 and mirrors it to FAT 2 (it
-        // ignores ExtFlags), so the copies only differ after a lost, torn or
-        // misplaced write. Compare them for each FAT sector the check reads.
+        // ignores ExtFlags). An interrupted mirror write is tolerated within
+        // kMaxInterruptedEntries; compare each FAT sector the check reads.
         // Skip that on a single-FAT volume (FatFs formats one) and when
         // mirroring is disabled (bit 7): such a volume, last written by
         // another system, may legitimately have a stale second copy.
@@ -135,8 +144,8 @@ private:
         return cluster >= 2 && cluster <= lastCluster_ && cluster < kFirstReservedCluster;
     }
 
-    // What a failed fatEntry() means: unequal copies are damage, a read that
-    // never happened for lack of budget is not.
+    // What a failed fatEntry() means: copies outside the allowance are damage;
+    // a read that never happened for lack of budget is not.
     SdFatCheck fatFailure() const {
         if (copiesDiffer_) return SdFatCheck::FatCopiesDiffer;
         return unverified_ ? SdFatCheck::Passed : SdFatCheck::ReadError;
@@ -146,13 +155,14 @@ private:
     // keeps whatever is there. FAT[1] also carries the clean-shutdown and
     // hard-error flags (bits 27 and 26), which other systems set and clear
     // on one copy.
-    static bool sameFatSector(const uint8_t* a, const uint8_t* b, bool first) {
+    static unsigned differingEntries(const uint8_t* a, const uint8_t* b, bool first) {
+        unsigned count = 0;
         for (uint32_t i = 0; i < kSectorBytes / 4; ++i) {
             uint32_t mask = kFatMask;
             if (first && i == 1) mask &= ~0x0c000000u;
-            if ((le32(a + 4 * i) ^ le32(b + 4 * i)) & mask) return false;
+            if ((le32(a + 4 * i) ^ le32(b + 4 * i)) & mask) ++count;
         }
-        return true;
+        return count;
     }
 
     // Returns false when the entry could not be read (check fatFailure()).
@@ -172,10 +182,14 @@ private:
             // the sector is used as before, unverified against its copy.
             if (compareCopies_ && budgetLeft()) {
                 if (!read(data_, lba + fatSize_)) return false;
-                if (!sameFatSector(fat_, data_, index == 0)) {
+                const unsigned differing = differingEntries(fat_, data_, index == 0);
+                if (differing && (differing > kMaxInterruptedEntries ||
+                    (toleratedSector_ != UINT32_MAX && toleratedSector_ != lba))) {
                     copiesDiffer_ = true;
                     return false;
                 }
+                // Remember the LBA: /diag and /trips may revisit this sector.
+                if (differing) toleratedSector_ = lba;
             }
             fatSector_ = lba;
         }
@@ -251,8 +265,10 @@ private:
 
     // Follow one file's chain. FatFs allocates a cluster before it stores the
     // new size in the directory slot, so a chain longer than the size needs is
-    // normal after a power cut. A chain that is shorter, runs into a free or
-    // reserved entry, or reuses a cluster is not.
+    // normal after a power cut. ftruncate does the reverse: it commits EOC
+    // before updating the directory size, so a shorter chain with a valid EOC
+    // is also allowed. This gives up detecting premature EOC corruption; it
+    // does not allow free/reserved entries, invalid links or reused clusters.
     SdFatCheck fileChain(uint32_t cluster, uint32_t size) {
         if (!size) return SdFatCheck::Passed;
         if (!cluster) return SdFatCheck::FileChain; // data with no chain
@@ -264,13 +280,14 @@ private:
             uint32_t next;
             if (!fatEntry(cluster, next)) return fatFailure();
             if (next < kEndOfChain && !validCluster(next)) return SdFatCheck::FileChain;
+            if (next >= kEndOfChain) return SdFatCheck::Passed;
             if (n == needed) {
                 // A cluster allocated ahead of the size is fine unless it
                 // already belongs to another chain, or to this one.
                 if (next < kEndOfChain && !claim(next)) return SdFatCheck::FileChain;
                 break;
             }
-            cluster = next; // an early end of chain fails validCluster() above
+            cluster = next;
 
         }
         return SdFatCheck::Passed;
@@ -326,6 +343,7 @@ private:
     uint32_t started_;
     uint8_t data_[kSectorBytes], fat_[kSectorBytes];
     uint32_t fatSector_ = UINT32_MAX;
+    uint32_t toleratedSector_ = UINT32_MAX;
     uint32_t fatStart_, dataStart_, sectorsPerCluster_, lastCluster_, fatSize_ = 0;
     uint32_t trips_ = 0, diag_ = 0;
     struct Range { uint32_t first, end; } ranges_[kMaxRanges];

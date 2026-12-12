@@ -111,10 +111,10 @@ static void testBenchGuards() {
     assert(sd_bench::checkFatHeaders(second).result == HeaderResult::Passed);
     assert(checkSdFat(second) == SdFatCheck::Passed); // top four bits are reserved
     put32(second.edit(secondFat) + 4, 0x0ffffffe); // a real difference
-    assert(checkSdFat(second) == SdFatCheck::FatCopiesDiffer);
+    assert(checkSdFat(second) == SdFatCheck::Passed); // small mirror difference
     put32(second.edit(secondFat) + 4, 0x0fffffff);
     put32(second.edit(secondFat) + 8, 0x0ffffff8);
-    assert(checkSdFat(second) == SdFatCheck::FatCopiesDiffer);
+    assert(checkSdFat(second) == SdFatCheck::Passed); // small mirror difference
     second.unreadable = secondFat;
     bad = sd_bench::checkFatHeaders(second);
     assert(bad.result == HeaderResult::ReadError && bad.copy == 2);
@@ -166,6 +166,64 @@ static Card healthyFiles() {
     return card;
 }
 
+static void testInterruptedUpdates() {
+    // unlink persists the deleted directory slot before freeing the chain;
+    // stop after FAT 1, before its mirror. No live file owns these clusters.
+    Card freed = healthyFiles();
+    freed.edit(clusterSector(7))[32] = 0xe5;
+    freed.fatCopy(1, 300, 0);
+    freed.fatCopy(1, 301, 0);
+    assert(checkSdFat(freed) == SdFatCheck::Passed);
+
+    // Extend a file before persisting its new size, stopping between mirrors.
+    // Sector 0 is revisited after checking /diag: count distinct sectors,
+    // not cache misses, when applying the one-sector allowance.
+    Card allocated = healthyFiles();
+    allocated.fatCopy(1, 102, 103);
+    allocated.fatCopy(1, 103, 0x0fffffff);
+    assert(checkSdFat(allocated) == SdFatCheck::Passed);
+
+    Card eight = healthyFiles();
+    for (uint32_t c = 110; c < 118; ++c) eight.fatCopy(2, c, 0x0fffffff);
+    assert(checkSdFat(eight) == SdFatCheck::Passed);
+    eight.fatCopy(2, 118, 0x0fffffff);
+    assert(checkSdFat(eight) == SdFatCheck::FatCopiesDiffer); // nine in one sector
+
+    Card two = healthyFiles();
+    two.fatCopy(2, 110, 0x0fffffff);
+    two.fatCopy(2, 310, 0x0fffffff);
+    assert(checkSdFat(two) == SdFatCheck::FatCopiesDiffer);
+    Card large = healthyFiles();
+    for (uint32_t c = 110; c < 400; ++c) large.fatCopy(2, c, 0x0fffffff);
+    assert(checkSdFat(large) == SdFatCheck::FatCopiesDiffer);
+
+    // Exact replay state: ftruncate has committed both FAT copies with EOC,
+    // but the directory still says clusterBytes + 1. The next write reduces
+    // it to clusterBytes. Exercise emulator (2 KiB) and real-card (32 KiB)
+    // clusters, with synthetic directory contents only.
+    for (uint8_t spc : {uint8_t(4), uint8_t(64)}) {
+        Card truncated;
+        truncated.edit(0)[13] = spc;
+        put32(truncated.edit(0) + 32, kDataStart + 973600u * spc);
+        const uint32_t bytes = 512u * spc;
+        directory(truncated.edit(kDataStart), "TRIPS      ", 7);
+        truncated.chain(7, 1);
+        const uint32_t slots = kDataStart + (7 - 2) * spc;
+        file(truncated.edit(slots), "T000001 GPX", 100, bytes + 1);
+        truncated.chain(100, 1); // both FATs already shortened
+        assert(checkSdFat(truncated) == SdFatCheck::Passed);
+        put32(truncated.edit(slots) + 28, bytes); // directory update completes
+        assert(checkSdFat(truncated) == SdFatCheck::Passed);
+        put32(truncated.edit(slots) + 28, bytes + 1);
+        truncated.fat(100, 0); // a free entry is not a valid truncation
+        assert(checkSdFat(truncated) == SdFatCheck::FileChain);
+        truncated.chain(100, 1);
+        file(truncated.edit(slots) + 32, "T000002 GPX", 100, 1);
+        assert(checkSdFat(truncated) == SdFatCheck::FileChain); // cross-link
+    }
+    std::puts("PASS SD FAT interrupted free/allocation/truncate and mismatch limits");
+}
+
 static void testFileChains() {
     using diagnostics::sd_fat::kReadLimit;
     Card healthy = healthyFiles();
@@ -184,8 +242,8 @@ static void testFileChains() {
     const Damage damage[] = {
         {"free cluster in chain", [](Card& c) { c.fat(101, 0); }, SdFatCheck::FileChain},
         {"free last cluster", [](Card& c) { c.fat(102, 0); }, SdFatCheck::FileChain},
-        {"ends early", [](Card& c) { c.fat(101, 0x0fffffff); }, SdFatCheck::FileChain},
-        {"ends early (high EOC)", [](Card& c) { c.fat(100, 0x0ffffff8); }, SdFatCheck::FileChain},
+        {"stale size after truncate", [](Card& c) { c.fat(101, 0x0fffffff); }, SdFatCheck::Passed},
+        {"stale size (high EOC)", [](Card& c) { c.fat(100, 0x0ffffff8); }, SdFatCheck::Passed},
         {"bad cluster", [](Card& c) { c.fat(101, 0x0ffffff7); }, SdFatCheck::FileChain},
         {"reserved", [](Card& c) { c.fat(101, 0x0ffffff0); }, SdFatCheck::FileChain},
         {"reserved entry 1", [](Card& c) { c.fat(101, 1); }, SdFatCheck::FileChain},
@@ -206,16 +264,19 @@ static void testFileChains() {
          [](Card& c) { file(c.edit(clusterSector(7)) + 224, "EMPTY   GPX", 0, 12); },
          SdFatCheck::FileChain},
         {"size larger than the volume",
-         [](Card& c) { file(c.edit(clusterSector(7)) + 32, "T000002 GPX", 300, 0xffffffff); },
+         [](Card& c) {
+             put32(c.edit(0) + 32, kDataStart + 70000 * kSectorsPerCluster);
+             file(c.edit(clusterSector(7)) + 32, "T000002 GPX", 300, 0xffffffff);
+         },
          SdFatCheck::FileChain},
         {"copies differ in a file's FAT sector", [](Card& c) { c.fatCopy(2, 301, 0); },
-         SdFatCheck::FatCopiesDiffer},
+         SdFatCheck::Passed},
         {"copy 1 lost a write", [](Card& c) { c.fatCopy(1, 701, 0); },
-         SdFatCheck::FatCopiesDiffer},
+         SdFatCheck::Passed},
         {"journal file's sector differs", [](Card& c) { c.fatCopy(2, 520, 7); },
-         SdFatCheck::FatCopiesDiffer},
+         SdFatCheck::Passed},
         {"unrelated entry in a read sector", [](Card& c) { c.fatCopy(2, 127, 1234); },
-         SdFatCheck::FatCopiesDiffer},
+         SdFatCheck::Passed},
     };
     for (const auto& d : damage) {
         Card card = healthyFiles();
@@ -260,7 +321,7 @@ static void testFileChains() {
     Card mirrored = healthyFiles();
     put16(mirrored.edit(0) + 40, 0x0000);
     mirrored.fatCopy(2, 301, 0);
-    assert(checkSdFat(mirrored) == SdFatCheck::FatCopiesDiffer);
+    assert(checkSdFat(mirrored) == SdFatCheck::Passed);
 
     // The second copy sits where the BPB says, also behind an MBR partition.
     Card shifted;
@@ -277,10 +338,10 @@ static void testFileChains() {
     shifted.chain(100, 2);
     assert(checkSdFat(shifted) == SdFatCheck::Passed);
     shifted.fatCopy(2, 101, 0);
-    assert(checkSdFat(shifted) == SdFatCheck::FatCopiesDiffer);
+    assert(checkSdFat(shifted) == SdFatCheck::Passed);
     shifted.fatCopy(2, 101, 0x0fffffff);
     shifted.fat(100, 0x0fffffff);
-    assert(checkSdFat(shifted) == SdFatCheck::FileChain); // 2 clusters needed, 1 present
+    assert(checkSdFat(shifted) == SdFatCheck::Passed); // stale size after truncate
     shifted.chain(100, 2);
     assert(checkSdFat(shifted) == SdFatCheck::Passed);
 
@@ -365,6 +426,7 @@ static void testFileChains() {
 }
 
 int main() {
+    testInterruptedUpdates();
     testBenchGuards();
     testFileChains();
     Card fresh;
@@ -392,7 +454,7 @@ int main() {
     assert(checkSdFat(incident) == SdFatCheck::ReservedEntries);
     assert(incident.reads == 3);
     std::memset(incident.edit(kFatStart), 0, 512);
-    assert(checkSdFat(incident) == SdFatCheck::FatCopiesDiffer); // copy 1 wiped alone
+    assert(checkSdFat(incident) == SdFatCheck::ReservedEntries); // copy 1 invalid
     std::memset(incident.edit(kFatStart + kFatSectors), 0, 512);
     assert(checkSdFat(incident) == SdFatCheck::ReservedEntries);
     Card badFlags;

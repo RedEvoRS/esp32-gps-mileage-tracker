@@ -445,8 +445,13 @@ a card. Stage 4 has since recorded two real drives on the card.
   (FAT) and the cluster chains for the root, `trips/` and `diag/` directories,
   then the chains of the files in `diag/` and `trips/`. For each part of the
   table it reads, it also compares the card's second FAT copy with the first.
-  A mismatch, or a file whose chain runs into free space, ends early or shares
-  space with another file, fails the check. It cannot find every problem: it
+  One differing sector with at most eight differing entries is allowed for
+  an interrupted FAT update; larger differences or two differing sectors
+  fail. A file chain into free, reserved or invalid space, a loop or shared
+  space also fails. A valid chain end with a stale larger directory size is
+  allowed for interrupted truncation. These allowances can hide small real
+  damage, and a long interrupted delete can still fail. The check
+  cannot find every problem: it
   only looks at the table sectors and files it reaches within the budget,
   which on a card with many queued trips may not be all of them. If the
   budget runs out first, the card is used as normal. On failure it
