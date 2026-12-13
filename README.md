@@ -528,6 +528,23 @@ for later uploads.
 To install the server by hand instead of with the setup script, see the
 [manual server copy](DEPLOY_DEBIAN.md#manual-alternative-copy-server).
 
+## Try it without a board: the emulator
+
+The companion
+[mileage tracker emulator](https://github.com/RedEvoRS/mileage-tracker-emulator)
+runs the real firmware binary on a PC, with no T-Beam Supreme plugged in. It
+uses Espressif's ESP-EMU to emulate the ESP32-S3 chip, while the project's own
+simulators stand in for the rest of the board: the power chip, clock, OLED,
+buttons, GPS and microSD card. You can boot the tracker, drive a made-up route,
+watch it record a trip and see the trip upload to a local copy of the server.
+A web page shows the OLED and lets you press the buttons, pull the USB power or
+SD card, and break the WiFi, server or GPS to see how the firmware copes. It's
+handy for trying the tracker before buying the hardware, or for testing a
+firmware change without a drive. Everything runs locally; see its README for
+setup.
+
+![The emulator's web page in debug mode: the OLED shows trip state, satellites, fix, speed, storage, network and battery readings, next to switches for USB power, SD card, WiFi, the server and GPS, route progress, and a live console of serial, GPS and server output.](docs/images/emulator-debug-mode.png)
+
 ## The data
 
 Trips are stored as GPX, so you can open the raw files in GPXSee,
