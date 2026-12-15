@@ -179,8 +179,10 @@ class InstallerUnraid(unittest.TestCase):
         self.assertIn("normal login user", self.run_step("MILEAGE_PLATFORM=debian; preflight", ok=False))
 
     def test_compose_any_major_at_least_two_and_two_storage_filesystems(self):
-        for version in ("2.38.2", "5.6.0", "v10.0.0"):
-            self.run_step("setup_unraid_docker", COMPOSE_VERSION=version)
+        for version, expected in (("2.38.2", "2.38.2"), ("5.6.0", "5.6.0"), ("v10.0.0", "10.0.0")):
+            out = self.run_step('setup_unraid_docker; printf "DETECTED=%s\\n" "$DETECTED_COMPOSE_VERSION"',
+                                COMPOSE_VERSION=version)
+            self.assertIn(f"DETECTED={expected}", out)
         calls = (self.work / "df-calls").read_text()
         self.assertIn(str(self.work / "docker-storage"), calls)
         self.assertIn(str(self.work), calls)

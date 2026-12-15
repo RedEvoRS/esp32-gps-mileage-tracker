@@ -89,6 +89,7 @@ TMP_FILES=()
 WARNINGS=()
 FAILURES=0
 BUILD_SERVER_VERSION=unversioned
+DETECTED_COMPOSE_VERSION=
 BOOT_UNVERIFIED=no
 PYTHON_ROUTE=
 SETTINGS_IN='' SETTINGS_OUT='' SETTINGS_PID='' SETTINGS_REPLY=''
@@ -709,6 +710,7 @@ setup_unraid_docker() {
     if [[ ! $version =~ ^([0-9]+)\. ]] || (( BASH_REMATCH[1] < 2 )); then
         die "Compose $version is too old; install Compose Manager Plus (Compose v2 or newer)."
     fi
+    DETECTED_COMPOSE_VERSION=$version
     docker info > /dev/null 2>&1 || die "Docker isn't answering. Start the array and enable Docker in Settings > Docker."
     DOCKER=(docker) AS_ME=() DATA_SUDO=()
     ok "Unraid Docker is answering, Compose $version"
@@ -835,6 +837,7 @@ setup_docker() {
     if [[ ! $compose_version =~ ^([0-9]+)\. ]] || (( BASH_REMATCH[1] < 2 )); then
         die "Docker Compose $compose_version is too old; this needs v2 or newer."
     fi
+    DETECTED_COMPOSE_VERSION=$compose_version
     ok "$(docker --version | cut -d, -f1), Compose $compose_version"
 
     # Docker's daemon has to be running and start at boot.
@@ -3706,25 +3709,61 @@ monitor_startup_line() {
         | grep -E 'Monitor (enabled|disabled)|Invalid monitor configuration' | sed -n '$p' || true
 }
 
+# Whether a Compose version string (defaulting to DETECTED_COMPOSE_VERSION) is at least
+# MAJOR.MINOR. Unparseable versions return non-zero.
+compose_version_at_least() {  # MAJOR MINOR [VERSION]
+    local want_major=$1 want_minor=$2 version=${3:-$DETECTED_COMPOSE_VERSION}
+    version=${version#v}
+    if [[ $version =~ ^([0-9]+)\.([0-9]+) ]]; then
+        (( 10#${BASH_REMATCH[1]} > want_major
+            || (10#${BASH_REMATCH[1]} == want_major && 10#${BASH_REMATCH[2]} >= want_minor) ))
+        return
+    fi
+    return 1
+}
+
+# Hash mileage-monitor from resolved Compose YAML or JSON on stdin.
+monitor_config_hash() {
+    local out
+    out=$(compose --profile monitor -f - config --hash mileage-monitor 2> /dev/null) || return 1
+    if [[ $out =~ ^mileage-monitor[[:space:]]+([0-9a-f]{64})$ ]]; then
+        printf '%s' "${BASH_REMATCH[1]}"
+        return 0
+    fi
+    return 1
+}
+
 # Compare only hashes, never expose resolved config or Compose errors (either
-# can contain credentials). Resolve env_file first: older Compose v2 versions
-# skip it in config --hash, although up resolves it before stamping the label.
+# can contain credentials). Resolve env_file first: Compose v2.22+ skips it in
+# direct config --hash, although up resolves it before stamping the label.
+# Compose before v2.30 also includes depends_on in ServiceHash, while
+# `up --no-deps` drops unselected dependencies before hashing; check the
+# resolved config without mileage-monitor's depends_on too so containers
+# started either way match, while real setting edits still fail.
 # Return 0 for a match, 1 for older settings, 2 when comparison is unavailable.
 monitor_config_matches() {
-    local current id running
-    current=$(compose --profile monitor config < /dev/null 2> /dev/null \
-        | compose --profile monitor -f - config --hash mileage-monitor 2> /dev/null) || return 2
-    if [[ $current =~ ^mileage-monitor[[:space:]]+([0-9a-f]{64})$ ]]; then
-        current=${BASH_REMATCH[1]}
-    else
-        return 2
-    fi
+    local id running current no_deps
     id=$(compose --profile monitor ps -a -q mileage-monitor < /dev/null 2> /dev/null) || return 2
     [[ -n $id && $id != *$'\n'* ]] || return 2
     running=$("${DOCKER[@]}" inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$id" \
         < /dev/null 2> /dev/null) || return 2
     [[ $running =~ ^[0-9a-f]{64}$ ]] || return 2
-    [[ $current == "$running" ]]
+    current=$(compose --profile monitor config < /dev/null 2> /dev/null \
+        | monitor_config_hash) || return 2
+    if [[ $current == "$running" ]]; then
+        return 0
+    fi
+    # Older Compose v2 (< 2.24, compose-go v1) had other config --hash
+    # divergences (for example, v2.17-v2.22 always dropped depends_on when
+    # hashing one service); treat an unverified mismatch as unavailable rather
+    # than reporting a false failure.
+    if [[ -n $DETECTED_COMPOSE_VERSION ]] && ! compose_version_at_least 2 24 "$DETECTED_COMPOSE_VERSION"; then
+        return 2
+    fi
+    no_deps=$(compose --profile monitor config --format json < /dev/null 2> /dev/null \
+        | jq -ce -s 'if length == 1 and (.[0] | type) == "object" and (.[0].services | type) == "object" and (.[0].services["mileage-monitor"] | type) == "object" then .[0] | del(.services["mileage-monitor"].depends_on) else empty end' 2> /dev/null \
+        | monitor_config_hash) || return 2
+    [[ $no_deps == "$running" ]]
 }
 
 # After the monitor is started: wait until it's running with these settings,
