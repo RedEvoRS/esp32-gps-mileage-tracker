@@ -266,12 +266,44 @@ its commit, in the 5x8 font on up to two lines; `Debug OFF` has no version.
 - **ACTIVE:** trusted fixes are recorded. Moving fixes above `END_MPS`
   (0.894 m/s, about 2 mph) add distance; speed at or below it enters
   **COOLDOWN**. A rejected speed is treated as zero and is not recorded.
-- **COOLDOWN:** trusted fixes still enter the file without adding distance.
-  Three consecutive trusted fixes above `END_MPS` resume
-  ACTIVE. Any other fix resets the count. The original `COOL_MS`
-  (300-second) deadline stays in force while gathering those three fixes;
-  expiry takes precedence over resuming. The confirming fix becomes a new
-  distance baseline, without bridging across cooldown or rejected fixes.
+- **COOLDOWN:** before any moving fix arrives, stopped fixes at or below
+  `END_MPS` that pass the in-trip gate (1.0 m/s speed accuracy, 10 m
+  horizontal accuracy) still enter the file straight away without adding
+  distance. Once a trusted moving fix above 2 mph arrives, a held run starts
+  in `gResumeBuf` (320 static slots, ~15 KiB DRAM, no heap or PSRAM
+  allocation). Later stopped fixes join the same buffer in time order so short
+  creeps in stop-and-go traffic accumulate across stops instead of being
+  dropped; runs of consecutive held stopped fixes collapse to their first and
+  last fix (keeping the first/last fix with HDOP at most 5.0 when an endpoint
+  exceeds 5.0, matching `server/common/trip_summary.py`) while preserving
+  `<trkseg>` gap markers, keeping confirmation flushes small and fast.
+  Rejected fixes remain unrecorded and do not clear the held run.
+  Resume confirms when the newest fix is moving and passes the in-trip gate,
+  is at least 30 m from a fixed stop anchor, and the held run has accumulated
+  at least three trusted moving fixes (not required to be consecutive, since
+  short 5–6 m creeps can have only two moving fixes and degraded sky rejects
+  intermediate fixes). The stop anchor is the fix that entered cooldown, or
+  the preceding trusted ACTIVE fix if the entering fix was rejected; it does
+  not follow parked wander or change during a size split.
+  At 1 Hz, 320 slots exceed the full 300-second cooldown so the buffer cannot
+  overflow. If a higher-rate receiver (>1 Hz) still fills it, interior runs of
+  three or more moving fixes thin by half (keeping endpoints and path shape),
+  and as a last resort leading fixes drop up to the next moving fix so the
+  server bridges from `gLastFix`; overflow never writes unconfirmed fixes to
+  disk, so parked noise stays out of GPX.
+  The original 300-second deadline stays in force, and expiry takes precedence
+  over resume. On confirmation, `gResumeBuf` writes chronologically, splitting
+  safely between points if needed; the confirming fix starts a new firmware
+  distance baseline without bridging across cooldown or rejected fixes.
+  Deadline expiry, low storage and power-off discard everything still held.
+  Because parked GPS noise can wander roughly 20 m, any move after a stop that
+  never reaches 30 m from the stop anchor before the deadline or power-off—such
+  as moving to the next parking space, circling a tight parking-garage ramp,
+  or a final short creep right before parking—is not recorded. A drive-off in
+  the final few seconds before a five-minute stop expires can also hit the
+  deadline before reaching 30 m. Real multipath can jump beyond 30 m even when
+  its accuracy estimates pass, so this is a conservative noise filter, not
+  proof of motion. Garage behavior still needs real receiver measurements.
 - **FINALIZING:** `endTrip()` runs in the same FSM pass that requests it,
   rather than waiting for another fix. Ordinary completion returns to
   IDLE; size splitting can immediately start another piece. Write failures
@@ -281,9 +313,10 @@ The speed value comes from the NMEA Recommended Minimum Navigation
 Information (RMC) sentence. `gpsSpeedTrusted()` gates its use with the
 u-blox binary NAV-PVT (navigation position, velocity and time) message:
 it must have arrived within 1,500 ms, report a valid navigation fix and a
-3D or combined fix, and meet both accuracy limits. Starting requires speed
-accuracy at most 0.5 m/s and horizontal accuracy at most 5 m; during a trip
-the limits are 1.0 m/s and 10 m. This is arrival-time association at 1 Hz,
+3D or combined fix, and meet both accuracy limits. Starting a trip requires
+speed accuracy at most 0.5 m/s and horizontal accuracy at most 5 m; during a
+trip, including cooldown and resume, the limits are 1.0 m/s and 10 m.
+This is arrival-time association at 1 Hz,
 allowing either message order, rather than an exact epoch match.
 The limits were kept after the road-test calibration in
 [issue #178](https://github.com/RedEvoRS/esp32-gps-mileage-tracker/issues/178);

@@ -1,5 +1,5 @@
 {
-  "catalog_version": 8,
+  "catalog_version": 9,
   "codes": [
     {
       "code": 1000,
@@ -825,7 +825,9 @@
             "fat_reserved",
             "root_chain",
             "trips_chain",
-            "diag_chain"
+            "diag_chain",
+            "fat_copies_differ",
+            "file_chain"
           ]
         }
       },

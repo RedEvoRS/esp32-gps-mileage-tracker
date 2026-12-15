@@ -274,7 +274,13 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   leaves the stores mounted and holds the filesystem lock through power-off
   or restart.
   A read-only FAT32 check before the first write rejects damaged cards with
-  E4011 and keeps trips and diagnostics on LittleFS if available.
+  E4011 and keeps trips and diagnostics on LittleFS if available. Within its
+  96-read / 20 s budget it compares FAT copy 2 with copy 1 for each FAT sector
+  it reads (skipped for one FAT or mirroring off; one differing sector is
+  tolerated as an interrupted FAT 1 / FAT 2 flush, two fail), then follows the
+  chains of the files in `/diag` and `/trips` for free and shared clusters and
+  for a file that ends early (any in `/diag` fails; one in `/trips` is
+  tolerated as an interrupted trip-repair truncation, a second fails).
   A mounted card rejected during setup gets 500 ms after unmount before
   power is cut. Both trip stores require a readable `/trips` directory.
   LittleFS can still hold the diagnostic journal if its trip directory fails.
@@ -305,12 +311,22 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   a system-clock sync
 - Trip detection: start >5 mph for 10s; end <2 mph for 5 min. NAV-PVT
   speed/horizontal accuracy must be <=0.5 m/s / 5 m to start,
-  <=1.0 m/s / 10 m during a trip. Limits were kept after the recorded
-  road-test calibration; parking-garage behaviour remains unverified.
-  Cooldown resumes after 3 consecutive trusted fixes >2 mph, keeping its
-  original deadline until then. Cooldown adds no distance;
-  the confirming fix starts a new distance baseline without a bridge;
-  rejected points count as stopped and are not recorded. Fallback is disabled
+  <=1.0 m/s / 10 m during a trip and to resume. In COOLDOWN, stopped fixes
+  before any moving fix write straight away; once a trusted moving fix >2 mph
+  arrives, moving and later stopped fixes stay held in time order in a
+  320-slot static buffer (covering the full 300 s cooldown at 1 Hz; runs of
+  held stopped fixes collapse to their first/last and good-HDOP endpoints).
+  Rejected fixes stay unrecorded without clearing the run. Resume confirms on
+  a trusted moving fix >=30 m from the fixed stop anchor once the held run
+  has >=3 cumulative trusted moving fixes, keeping the original deadline; on
+  confirm, the buffer flushes in order (including across size splits). If a
+  >1 Hz receiver fills the buffer, interior moving runs thin by half (or
+  evict to the next moving fix), never writing unconfirmed points; expiry,
+  low storage or power-off drops the buffer. Moves that never get 30 m from a
+  stop (such as circling a garage ramp) are not recorded; real garage
+  multipath remains unverified. Cooldown adds no firmware distance; the
+  confirming fix starts a new baseline; rejected points count as stopped and
+  are not recorded. Fallback is disabled
   until boot GPS configuration succeeds or gives up after five attempts;
   after >10s without NAV-PVT from config end or the last NAV-PVT, warn once
   and fall back to RMC-only speed. Every started trip is finalized for upload,
