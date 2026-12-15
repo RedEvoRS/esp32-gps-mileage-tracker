@@ -176,9 +176,16 @@ static constexpr float    SPEED_ACC_ARM_MPS = 0.5f;
 static constexpr float    SPEED_ACC_TRIP_MPS = 1.0f;
 static constexpr float    HACC_ARM_M      = 5.0f;
 static constexpr float    HACC_TRIP_M     = 10.0f;
-static constexpr unsigned RESUME_FIXES    = 3; // consecutive in-trip-trusted moving fixes
+static constexpr unsigned RESUME_FIXES    = 3; // in-trip-trusted moving fixes in held run
 static constexpr double   RESUME_METERS   = 30.0; // displacement from fixed stop anchor
-static constexpr size_t   RESUME_CAPACITY = 64; // >33.6 s to cover 30 m at 2 mph, at 1 Hz
+// At 1 Hz, a 5-minute COOLDOWN (300 s) holds at most 299 fixes before expiry,
+// so 320 static slots (~15 KiB DRAM) cover the full cooldown without overflow
+// even for continuous motion under 30 m. Consecutive held stopped fixes also
+// collapse to their endpoints to keep confirmation flushes compact and fast.
+static constexpr size_t   RESUME_CAPACITY = 320;
+// Matches server/common/trip_summary.py MAX_HDOP: preserve good-HDOP stop
+// endpoints when collapsing a long held stop so server distance stays exact.
+static constexpr float    RESUME_COMPACT_MAX_HDOP = 5.0f;
 // Arrival-time association, allowing either UBX/NMEA ordering at 1 Hz.
 static constexpr uint32_t NAV_PVT_FRESH_MS = 1500;
 static constexpr uint32_t NAV_PVT_FALLBACK_MS = 10000;
@@ -513,8 +520,15 @@ static size_t    gTripBytes = 0;        // committed prologue + trackpoint bytes
 static Fix    gArmBuf[16];
 static size_t gArmHead = 0, gArmCount = 0;
 
-// Hold the entire confirmation run, then write in order only on resume.
-// A full buffer drops the run and starts again with the current fix.
+// Hold a COOLDOWN confirmation run (moving fixes plus later stopped fixes in
+// time order) and write it only on resume. Stopped runs collapse to their first
+// and last fix (plus first/last HDOP <= 5.0 fix if an endpoint exceeds 5.0).
+// At 1 Hz, 320 slots exceed the 300 s cooldown so overflow cannot occur; if a
+// higher-rate receiver (>1 Hz) still fills the buffer, interior consecutive
+// moving fixes are thinned by half (keeping endpoints and path shape), and as
+// a last resort leading fixes drop up to the next moving fix so the server
+// bridges from gLastFix without dropping distance. Overflow never writes to
+// disk, so parked noise stays out of GPX and is discarded at deadline/power-off.
 static Fix    gResumeBuf[RESUME_CAPACITY];
 static size_t gResumeCount = 0;
 static double gStopLat = 0, gStopLon = 0; // fixed until the next ACTIVE -> COOLDOWN
@@ -1305,6 +1319,114 @@ static bool splitTrip(const Fix& boundary, TripState resumeState, uint32_t coolT
     return false;
 }
 
+// Collapse a trailing run of 2+ stopped fixes plus `held` (stopped) so only the
+// run's first fix, newest fix (`held`), and (when an endpoint has HDOP > 5.0)
+// the first/last HDOP <= 5.0 fix are retained. Server distance only counts steps
+// with a moving end and skips HDOP > 5.0, so interior stopped fixes add nothing.
+static bool resumeBufAppendStopped(Fix& held) {
+    size_t runStart = gResumeCount;
+    while (runStart > 0 && gResumeBuf[runStart - 1].speedMps <= END_MPS) --runStart;
+    if (gResumeCount - runStart < 2) return false;
+
+    const size_t first = runStart;
+    size_t firstGood = first;
+    if (gResumeBuf[first].hdop > RESUME_COMPACT_MAX_HDOP) {
+        for (size_t k = first + 1; k < gResumeCount; ++k) {
+            if (gResumeBuf[k].hdop <= RESUME_COMPACT_MAX_HDOP) { firstGood = k; break; }
+        }
+    }
+    size_t lastGood = gResumeCount; // sentinel: unused when held.hdop <= MAX_HDOP
+    if (held.hdop > RESUME_COMPACT_MAX_HDOP) {
+        for (size_t k = gResumeCount; k-- > first;) {
+            if (gResumeBuf[k].hdop <= RESUME_COMPACT_MAX_HDOP) { lastGood = k; break; }
+        }
+    }
+
+    size_t write = first;
+    bool carrySeg = false;
+    for (size_t k = first; k < gResumeCount; ++k) {
+        if (k == first || k == firstGood || k == lastGood) {
+            Fix kept = gResumeBuf[k];
+            kept.newSegment = kept.newSegment || carrySeg;
+            carrySeg = false;
+            gResumeBuf[write++] = kept;
+        } else {
+            carrySeg = carrySeg || gResumeBuf[k].newSegment;
+        }
+    }
+    held.newSegment = held.newSegment || carrySeg;
+    if (write < RESUME_CAPACITY) {
+        gResumeBuf[write++] = held;
+        gResumeCount = write;
+        return true;
+    }
+    gResumeCount = write;
+    return false;
+}
+
+// Halve runs of 3+ consecutive moving fixes in gResumeBuf, keeping both
+// endpoints of every run and propagating segment-break flags. Only reached if
+// a >1 Hz receiver fills all RESUME_CAPACITY slots before the 5-minute deadline.
+static void resumeBufThinMoving() {
+    size_t write = 0;
+    size_t i = 0;
+    while (i < gResumeCount) {
+        if (gResumeBuf[i].speedMps <= END_MPS) {
+            gResumeBuf[write++] = gResumeBuf[i++];
+            continue;
+        }
+        size_t j = i;
+        while (j < gResumeCount && gResumeBuf[j].speedMps > END_MPS) ++j;
+        if (j - i <= 2) {
+            while (i < j) gResumeBuf[write++] = gResumeBuf[i++];
+            continue;
+        }
+        const size_t first = i;
+        const size_t last = j - 1;
+        bool carrySeg = false;
+        for (size_t k = first; k <= last; ++k) {
+            if (k == first || k == last || ((k - first) % 2 == 0)) {
+                Fix kept = gResumeBuf[k];
+                kept.newSegment = kept.newSegment || carrySeg;
+                carrySeg = false;
+                gResumeBuf[write++] = kept;
+            } else {
+                carrySeg = carrySeg || gResumeBuf[k].newSegment;
+            }
+        }
+        i = j;
+    }
+    gResumeCount = write;
+}
+
+static void resumeBufPush(const Fix& fx) {
+    Fix held = fx;
+    if (gResumeCount > 0)
+        held.newSegment = fixGapMs(gResumeBuf[gResumeCount - 1], held) > SEG_GAP_MS;
+    if (held.speedMps <= END_MPS && resumeBufAppendStopped(held)) return;
+
+    if (gResumeCount == RESUME_CAPACITY) {
+        resumeBufThinMoving();
+    }
+    if (gResumeCount == RESUME_CAPACITY) {
+        // Last resort (only reachable at >1 Hz with >160 alternating 1-2-fix
+        // creeps and stops inside 30 m): evict from the front up to the next
+        // moving fix so gLastFix -> gResumeBuf[0] still has a moving end and
+        // the server bridges the distance instead of dropping it.
+        size_t drop = 1;
+        while (drop < gResumeCount && gResumeBuf[drop].speedMps <= END_MPS) ++drop;
+        const size_t keep = gResumeCount - drop;
+        if (keep > 0) {
+            memmove(gResumeBuf, gResumeBuf + drop, keep * sizeof(Fix));
+            gResumeBuf[0].newSegment = gHaveLastFix && fixGapMs(gLastFix, gResumeBuf[0]) > SEG_GAP_MS;
+        } else {
+            held.newSegment = gHaveLastFix && fixGapMs(gLastFix, held) > SEG_GAP_MS;
+        }
+        gResumeCount = keep;
+    }
+    gResumeBuf[gResumeCount++] = held;
+}
+
 // The five-state machine, driven once per fix.
 static void tripFsmOnFix(const Fix& fx) {
     const uint32_t now = fx.monoMs;
@@ -1358,21 +1480,24 @@ static void tripFsmOnFix(const Fix& fx) {
         break;
     case COOLDOWN:
         if (!fx.speedTrusted) {
-            resumeBufReset();
-            gResumeFixes = 0;
-            if (tripStorageLow(now) || now - gCoolT0 >= COOL_MS) gState = FINALIZING;
+            if (tripStorageLow(now) || now - gCoolT0 >= COOL_MS) {
+                resumeBufReset();
+                gResumeFixes = 0;
+                gState = FINALIZING;
+            }
             break;
         }
-        if (speed <= END_MPS) {
-            resumeBufReset();
-            gResumeFixes = 0;
+        if (speed <= END_MPS && gResumeCount == 0) {
             if (!writeOrBufferTrkpt(fx) || tripStorageLow(now)) { gState = FINALIZING; break; }
             wroteFix = true;
             if (now - gCoolT0 >= COOL_MS) gState = FINALIZING;
             break;
         }
-        // In-trip accuracy permits a real drive-off in degraded sky. Require
-        // displacement too: parked speed noise must not restart the timer.
+        // In-trip accuracy permits a real drive-off in degraded sky. Once a held
+        // run has started, keep later stopped fixes in the same buffer in time
+        // order so short creeps in traffic accumulate toward the 30 m threshold
+        // instead of being dropped at every stop. Parked noise still stays inside
+        // 30 m and is dropped at the original 5-minute deadline or power-off.
         recordLastFix = false;
         // Keep the original deadline while collecting evidence of movement.
         if (tripStorageLow(now) || now - gCoolT0 >= COOL_MS) {
@@ -1381,17 +1506,9 @@ static void tripFsmOnFix(const Fix& fx) {
             gState = FINALIZING;
             break;
         }
-        {
-            if (gResumeCount == RESUME_CAPACITY) {
-                resumeBufReset();
-                gResumeFixes = 0;
-            }
-            Fix held = fx;
-            if (gResumeCount > 0)
-                held.newSegment = fixGapMs(gResumeBuf[gResumeCount - 1], held) > SEG_GAP_MS;
-            gResumeBuf[gResumeCount++] = held;
-            ++gResumeFixes;
-        }
+        resumeBufPush(fx);
+        if (speed <= END_MPS) break;
+        ++gResumeFixes;
         if (gResumeFixes >= RESUME_FIXES &&
             haversineM(gStopLat, gStopLon, fx.lat, fx.lon) >= RESUME_METERS) {
             const size_t n = gResumeCount;

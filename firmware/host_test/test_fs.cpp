@@ -2436,6 +2436,27 @@ int main(int argc, char** argv) {
         CHECK(gTripMeters > 11 && gTripMeters < 13 && metersBefore > 500,
               "distance on the resumed second piece starts from the confirming fix");
 
+        // Size split during a mixed moving + stopped held-run flush keeps piece 1
+        // strictly below 8 MiB and carries both stopped and moving fixes into piece 2.
+        resetWorld(); SD.cardPresent = true; g_sdDisk.capacity = 32 * 1024 * 1024;
+        setup(); drive(15, 40); drive(0, 1);
+        const std::string mixPiece1 = gTripPath;
+        padTripTo(TRIP_SPLIT_BYTES - (TRKPT_LINE_BYTES - 1) - strlen(GPX_EPILOGUE) - 10);
+        drive(2.3f, 6);
+        drive(0, 6);    // collapses to 2 stopped endpoints inside held run
+        drive(2.3f, 7); // 13 moving fixes total (< 30 m), + 2 stopped = 15 held
+        CHECK(gState == COOLDOWN && gTripPath == mixPiece1 && g_sdDisk.files.size() == 1 && gResumeCount == 15,
+              "mixed moving+stopped held run near split boundary neither writes nor splits early");
+        drive(2.3f, 1); // 14th moving fix crosses 30 m -> flushes 16 held fixes across split
+        const std::string mixPiece2 = gTripPath;
+        CHECK(gState == ACTIVE && mixPiece2 != mixPiece1 && g_sdDisk.files.size() == 2 && gResumeCount == 0 &&
+              wellFormedShape(g_sdDisk.files.at(mixPiece1)) &&
+              g_sdDisk.files.at(mixPiece1).size() < TRIP_SPLIT_BYTES &&
+              count(g_sdDisk.files.at(mixPiece1), "<trkpt ") == 42 &&
+              count(g_sdDisk.files.at(mixPiece2), "<trkpt ") == 16 &&
+              times(g_sdDisk.files.at(mixPiece1)).back() == times(g_sdDisk.files.at(mixPiece2)).front(),
+              "mixed moving+stopped resume flush splits cleanly and shares the boundary fix");
+
         // Power-off and VBUS-off with held fixes drop them without writing.
         resetWorld(); drive(15, 20); drive(0, 1);
         const std::string vbusPath = gTripPath;
