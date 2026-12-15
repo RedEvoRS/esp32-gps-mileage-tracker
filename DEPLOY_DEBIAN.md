@@ -2043,10 +2043,13 @@ even when its settings disable every output.
 
 It also compares the container's Compose configuration hash with the current
 configuration, including URLs, credentials and tuning values in `monitor.env`,
-without displaying them. Older settings are reported with a command to apply
-them. If Compose cannot supply the hash, the message says only the selected
-outputs were checked. After editing `monitor.env`, recreate the monitor as in
-11c and check delivery at each destination; these checks do not prove delivery.
+without displaying them. That check works whether the monitor was started by
+`install.sh` (with `--no-deps`) or by hand, including on Debian 13's packaged
+Compose 2.26. Older settings are reported with a command to apply them. On
+older Compose v2 versions (before 2.24) or if Compose cannot supply the hash,
+the message says only the selected outputs were checked instead of reporting a
+false failure. After editing `monitor.env`, recreate the monitor as in 11c and
+check delivery at each destination; these checks do not prove delivery.
 
 For an unattended install, every question has an environment variable. Set
 `INSTALL_OUTPUTS` to `none` or a list such as `ntfy,metrics`. Set

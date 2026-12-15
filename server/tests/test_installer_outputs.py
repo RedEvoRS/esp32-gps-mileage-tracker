@@ -10,6 +10,7 @@ to a phone, Graylog or Loki. Needs bash, openssl and awk, so it skips on
 Windows.
 """
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -39,6 +40,7 @@ HARNESS = textwrap.dedent("""\
     cd "$WORK"
     BIND_ADDR=${FAKE_BIND-}
     DOCKER=(docker)
+    DETECTED_COMPOSE_VERSION=${FAKE_COMPOSE_VERSION-}
 
     # A first checker start must happen in the parent, before any $(mon_value).
     eval "$(declare -f settings_start | sed '1s/settings_start/settings_start_real/')"
@@ -83,8 +85,19 @@ HARNESS = textwrap.dedent("""\
                 printf '%s\\n' "${FAKE_RESOLVED_CONFIG:-resolved config}"
                 printf '%s' "${FAKE_HASH_ERROR-}" >&2
                 return "${FAKE_CONFIG_RC:-0}" ;;
+            "--profile monitor config --format json")
+                local default_json='{"services":{"mileage-monitor":{"depends_on":{"mileage-ingest":{"condition":"service_started"}},"environment":{"MONITOR_ENABLED":"true"}}}}'
+                printf '%s\\n' "${FAKE_RESOLVED_JSON:-$default_json}"
+                printf '%s' "${FAKE_HASH_ERROR-}" >&2
+                return "${FAKE_JSON_CONFIG_RC:-${FAKE_CONFIG_RC:-0}}" ;;
             "--profile monitor -f - config --hash mileage-monitor")
-                cat > /dev/null
+                local body
+                body=$(cat)
+                if [[ -n ${FAKE_NO_DEPS_HASH+set} && $body != *'"depends_on"'* && $body == *'"mileage-monitor"'* ]]; then
+                    printf '%s\\n' "$FAKE_NO_DEPS_HASH"
+                    printf '%s' "${FAKE_HASH_ERROR-}" >&2
+                    return "${FAKE_NO_DEPS_HASH_RC:-${FAKE_HASH_RC:-0}}"
+                fi
                 printf '%s\\n' "${FAKE_CURRENT_HASH:-mileage-monitor aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"
                 printf '%s' "${FAKE_HASH_ERROR-}" >&2
                 return "${FAKE_HASH_RC:-0}" ;;
@@ -178,7 +191,7 @@ PRESET_PREFIX = "INSTALL_"
 def tools_missing():
     if os.name == "nt":
         return "needs a POSIX shell"
-    for tool in ("bash", "awk", "sed", "openssl"):
+    for tool in ("bash", "awk", "sed", "openssl", "jq"):
         if shutil.which(tool) is None:
             return f"{tool} not installed"
     return None
@@ -574,7 +587,13 @@ class InstallerOutputs(unittest.TestCase):
         secret = "synthetic-compose-diagnostic-secret"
         cases = [dict(FAKE_HASH_RC="1"), dict(FAKE_CONFIG_RC="1"),
                  dict(FAKE_INSPECT_RC="1"), dict(FAKE_CONTAINER_HASH="<no value>"),
-                 dict(FAKE_CURRENT_HASH="unexpected config with " + secret)]
+                 dict(FAKE_CURRENT_HASH="unexpected config with " + secret),
+                 dict(FAKE_CONTAINER_HASH="b" * 64, FAKE_JSON_CONFIG_RC="1"),
+                 dict(FAKE_CONTAINER_HASH="b" * 64, FAKE_RESOLVED_JSON="not json " + secret),
+                 dict(FAKE_CONTAINER_HASH="b" * 64, FAKE_RESOLVED_JSON='{"services":{}}'),
+                 dict(FAKE_CONTAINER_HASH="b" * 64, FAKE_NO_DEPS_HASH="mileage-monitor " + "c" * 64,
+                      FAKE_NO_DEPS_HASH_RC="1"),
+                 dict(FAKE_CONTAINER_HASH="b" * 64, FAKE_NO_DEPS_HASH="unexpected " + secret)]
         for fakes in cases:
             with self.subTest(fakes=fakes):
                 result = self.run_step(mode="check", FAKE_HASH_ERROR=secret, **fakes)
@@ -582,6 +601,90 @@ class InstallerOutputs(unittest.TestCase):
                 self.assertIn("FAILURES=0", result.stdout)
                 self.assertNotIn("settings in monitor.env", result.stdout)
                 self.assert_no_secret(result, secret, self.setting("METRICS_TOKEN"))
+
+    def test_compose_226_no_deps_install_and_check_match_and_catch_stale_edits(self):
+        # Compose 2.24-2.29 (including Debian 13's 2.26.1-4) includes depends_on
+        # in ServiceHash while `up --no-deps` drops unselected dependencies before
+        # stamping the container label. Removing depends_on from the resolved JSON
+        # reproduces the --no-deps label so install finishes and --check passes,
+        # while a manual `up -d` (with deps) still matches on the first hash and
+        # an unapplied monitor.env edit still fails.
+        json_secret = "synthetic-json-config-secret"
+        resolved_json = json.dumps({
+            "services": {
+                "mileage-monitor": {
+                    "depends_on": {"mileage-ingest": {"condition": "service_started"}},
+                    "environment": {"NTFY_TOKEN": json_secret},
+                },
+            },
+        })
+        compose_226 = dict(
+            FAKE_COMPOSE_VERSION="2.26.1-4",
+            FAKE_RESOLVED_JSON=resolved_json,
+            FAKE_CURRENT_HASH="mileage-monitor " + "a" * 64,
+            FAKE_NO_DEPS_HASH="mileage-monitor " + "c" * 64,
+            FAKE_CONTAINER_HASH="c" * 64,
+        )
+        install = self.run_step(
+            INSTALL_OUTPUTS="ntfy,metrics", INSTALL_NTFY_MODE="bundled",
+            INSTALL_NTFY_TOPIC="mileage-tracker", INSTALL_NTFY_USER="mileage",
+            INSTALL_NTFY_PASSWORD=PHONE_PASSWORD, INSTALL_NTFY_READY="y",
+            INSTALL_NTFY_ARRIVED="y", FAKE_USERS="", **compose_226)
+        self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
+        self.assertIn("FAILURES=0", install.stdout)
+        self.assertIn("settings in monitor.env and its Compose configuration", install.stdout)
+        self.assertIn("The bundled ntfy's health check passes from the monitor", install.stdout)
+        self.assertIn("The bundled ntfy refuses anonymous reads (deny-all)", install.stdout)
+        self.assertIn("Metrics refuse a request without the token (401)", install.stdout)
+        self.assertIn("Metrics answer with the token (200)", install.stdout)
+        self.assertIn("ntfy accepted the test notification", install.stdout)
+        self.assertIn("scrape_configs", install.stdout)
+        self.assertEqual(self.sent(), ["ntfy-test"])
+        self.assertIn("--profile monitor config --format json", self.compose_log())
+        self.assert_no_secret(install, json_secret, PHONE_PASSWORD, NTFY_TOKEN,
+                              self.setting("METRICS_TOKEN"), "a" * 64, "c" * 64)
+
+        (self.work / "compose.log").unlink()
+        check = self.run_step(mode="check", **compose_226)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.assertIn("settings in monitor.env and its Compose configuration", check.stdout)
+        self.assertIn("FAILURES=0", check.stdout)
+        self.assertIn("--profile monitor config --format json", self.compose_log())
+        self.assert_no_secret(check, json_secret, NTFY_TOKEN, self.setting("METRICS_TOKEN"))
+
+        # Container created by hand without --no-deps matches the full hash directly.
+        (self.work / "compose.log").unlink()
+        manual = self.run_step(mode="check", **{**compose_226, "FAKE_CONTAINER_HASH": "a" * 64})
+        self.assertEqual(manual.returncode, 0, manual.stdout + manual.stderr)
+        self.assertIn("settings in monitor.env and its Compose configuration", manual.stdout)
+        self.assertIn("FAILURES=0", manual.stdout)
+        self.assertNotIn("--format json", self.compose_log())
+
+        # An unapplied edit changes both the full and no-deps hashes, so --check fails.
+        stale = self.run_step(
+            mode="check",
+            **{**compose_226,
+               "FAKE_CURRENT_HASH": "mileage-monitor " + "d" * 64,
+               "FAKE_NO_DEPS_HASH": "mileage-monitor " + "e" * 64})
+        self.assertIn("The monitor is running with older settings than monitor.env", stale.stdout)
+        self.assertIn("FAILURES=1", stale.stdout)
+        self.assert_no_secret(stale, json_secret, NTFY_TOKEN, self.setting("METRICS_TOKEN"),
+                              "c" * 64, "d" * 64, "e" * 64)
+
+    def test_older_compose_before_224_falls_back_to_unavailable_on_mismatch(self):
+        self.run_step(INSTALL_OUTPUTS="metrics")
+        for version in ("2.08.0", "2.09.1", "2.20.3", "2.22.0", "2.23.3"):
+            with self.subTest(version=version):
+                (self.work / "compose.log").unlink(missing_ok=True)
+                result = self.run_step(mode="check", FAKE_COMPOSE_VERSION=version,
+                                       FAKE_CONTAINER_HASH="b" * 64)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("selected outputs (settings comparison unavailable)", result.stdout)
+                self.assertIn("FAILURES=0", result.stdout)
+                self.assertNotIn("--format json", self.compose_log())
+        matched = self.run_step(mode="check", FAKE_COMPOSE_VERSION="2.20.3")
+        self.assertIn("settings in monitor.env and its Compose configuration", matched.stdout)
+        self.assertIn("FAILURES=0", matched.stdout)
 
     def test_check_monitor_startup_still_checked_with_matching_or_unavailable_hash(self):
         self.run_step(INSTALL_OUTPUTS="metrics")
