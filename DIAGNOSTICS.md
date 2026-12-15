@@ -735,7 +735,7 @@ can send alerts for it. Protocol/schema v1 is unchanged.
 
 Catalog v9 adds two **E4011** reasons, `fat_copies_differ` and `file_chain`
 (the E4011 notes under "Stage 4 runtime fault hooks" say what they mean).
-Deploy server **v1.32** before firmware **v1.16** so ingest, viewer and
+Deploy server **v1.33** before firmware **v1.15** so ingest, viewer and
 monitor accept them: a server with a v8 catalog rejects the E4011 `reason`
 context for these two values, and the batch can enter the firmware's bounded
 isolation path. Protocol/schema v1 is unchanged.
