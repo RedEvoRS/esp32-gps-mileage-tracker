@@ -50,22 +50,38 @@ class ViewerMerges(unittest.TestCase):
             session.clear()
             session.update(user="driver", pw_tag=self.viewer._password_tag(), csrf="test-csrf")
 
-    def trip(self, name, seconds, offset=0, device="test-device", legacy=False):
+    def trip(self, name, seconds, offset=0, device="test-device", legacy=False, untimed=(), month=None):
         from common.trip_summary import parse_gpx, summarize
-        # Equatorial ocean fixture: no real trip/location data.
+        # Equatorial ocean fixture: no real trip/location data. `untimed`
+        # lists the point offsets (0, 30, 60 s) written without a <time>.
         points = []
         for i, speed in ((0, 10), (30, 10), (60, 0)):
+            stamp = (self.base + timedelta(seconds=seconds + i)).isoformat()
             points.append(f'<trkpt lat="0" lon="{offset + i * .00001}">'
-                          f'<time>{(self.base + timedelta(seconds=seconds + i)).isoformat()}</time>'
-                          f'<speed>{speed}</speed><hdop>1</hdop></trkpt>')
+                          + ('' if i in untimed else f'<time>{stamp}</time>')
+                          + f'<speed>{speed}</speed><hdop>1</hdop></trkpt>')
         raw = ('<gpx><trk><trkseg>' + ''.join(points) + '</trkseg></trk></gpx>').encode()
         summary = {k: v for k, v in summarize(parse_gpx(raw)).items() if not k.startswith("_")}
-        summary.update(trip_id=name, device_id=device, gpx_file=f"2026-04/{name}.gpx")
+        folder = self.month
+        if month:
+            folder = self.data / month
+            folder.mkdir(exist_ok=True)
+        summary.update(trip_id=name, device_id=device, gpx_file=f"{month or '2026-04'}/{name}.gpx")
         if legacy:
             summary.pop("recorded_until")
-        (self.month / (name + ".gpx")).write_bytes(raw)
-        (self.month / (name + ".json")).write_text(json.dumps(summary), encoding="utf-8")
-        return f"2026-04/{name}"
+        (folder / (name + ".gpx")).write_bytes(raw)
+        (folder / (name + ".json")).write_text(json.dumps(summary), encoding="utf-8")
+        return f"{month or '2026-04'}/{name}"
+
+    def partial_trip(self, seconds, device="test-device"):
+        """A readable trip whose first point has no time, named and filed as ingest would."""
+        first = self.base + timedelta(seconds=seconds + 30)
+        key = self.trip(first.strftime("%Y-%m-%dT%H-%M-%SZ"), seconds, device=device,
+                        untimed=(0,), month=first.strftime("%Y-%m"))
+        summary = json.loads((self.data / (key + ".json")).read_text(encoding="utf-8"))
+        self.assertEqual((summary["timing_status"], summary["start_time"], summary["timed_from"]),
+                         ("partial", None, first.isoformat()))
+        return key
 
     def merge(self, key, following, client=None):
         return (client or self.client).post(f"/trip/{key}/merge?year=2026", data={
@@ -2076,7 +2092,9 @@ class ViewerMerges(unittest.TestCase):
         summary = json.loads(path.read_text(encoding="utf-8"))
         summary.update(start_time=None, timing_status="partial")
         path.write_text(json.dumps(summary), encoding="utf-8")
-        self.assertEqual(self.merge(a, b).status_code, 409)
+        response = self.merge(a, b)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("a trip from this device has no usable start time", response.get_data(as_text=True))
         path.write_text("[]", encoding="utf-8")
         with self.assertLogs(self.viewer.app.logger, "WARNING"):
             self.assertEqual(self.merge(a, b).status_code, 409)
@@ -2170,6 +2188,99 @@ class ViewerMerges(unittest.TestCase):
                 response = self.merge(a, b)
             self.assertEqual(response.status_code, 409)
             self.assertIn("unknown device may fall between", response.get_data(as_text=True))
+
+    def assert_merge_blocked(self, a, b, reason):
+        page = self.client.get(f"/trip/{a}").get_data(as_text=True)
+        self.assertIn(reason, page)
+        self.assertNotIn(">Merge with next trip</button>", page)
+        self.assertNotIn("No eligible next trip", page)
+        response = self.merge(a, b)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn(reason, response.get_data(as_text=True))
+
+    def delete_trip_files(self, key):
+        for suffix in (".gpx", ".json"):
+            (self.data / (key + suffix)).unlink()
+
+    def test_partial_trip_outside_the_gap_does_not_block_merging(self):
+        # #910: one partly timed trip from the device, even a removed one,
+        # used to block every merge. Its first timed point and matching
+        # timestamp ID now place it a month before this pair.
+        a, b = self.trip("a", 0), self.trip("b", 120)
+        button = ">Merge with next trip</button>"
+        month_ago = -31 * 86400
+        self.trip("2026-03-14T12-00-00Z", month_ago, month="2026-03")
+        self.partial_trip(month_ago + 3600, device="other-device")
+        self.assertIn(button, self.client.get(f"/trip/{a}").get_data(as_text=True))
+        old = self.partial_trip(month_ago)
+        self.assertEqual(old, "2026-03/2026-03-14T12-00-30Z")
+        self.assertIn(button, self.client.get(f"/trip/{a}").get_data(as_text=True))
+        self.assertEqual(self.remove(old).status_code, 302)
+        self.assertIn(button, self.client.get(f"/trip/{a}").get_data(as_text=True))
+        self.merged_key(self.merge(a, b))
+
+    def test_partial_trip_that_may_fall_between_blocks_and_says_why(self):
+        # A records 0-60 s and B 600-660 s. A partly timed trip blocks when
+        # its first timed point (30 s after its untimed one) lies from A's
+        # start to B's end: its untimed lead could reach back into the gap.
+        a, b = self.trip("a", 0), self.trip("b", 600, .01)
+        reason = "a trip from this device with partial timing may fall between these recordings"
+        for seconds, blocks in ((-31, False), (-30, True), (200, True), (600, True),
+                                (630, True), (631, False), (3600, False)):
+            with self.subTest(first_timed=seconds + 30):
+                key = self.partial_trip(seconds)
+                if blocks:
+                    self.assert_merge_blocked(a, b, reason)
+                else:
+                    page = self.client.get(f"/trip/{a}").get_data(as_text=True)
+                    self.assertIn(">Merge with next trip</button>", page)
+                    self.assertNotIn("partial timing may fall between", page)
+                self.delete_trip_files(key)
+        # Removing it doesn't let a merge bridge it: its miles return on restore.
+        key = self.partial_trip(200)
+        self.assertEqual(self.remove(key).status_code, 302)
+        self.assert_merge_blocked(a, b, "a removed trip from this device with partial timing may fall between")
+        self.assertEqual(self.restore(key).status_code, 302)
+        self.assert_merge_blocked(a, b, reason)
+        self.delete_trip_files(key)
+        self.merged_key(self.merge(a, b))
+
+    def test_trip_without_a_placeable_start_blocks_every_merge_for_its_device(self):
+        a, b = self.trip("a", 0), self.trip("b", 120)
+        reason = "a trip from this device has no usable start time, so it may fall between these recordings"
+        # Wholly untimed (ingest names it untimed-<hash>), and partly timed
+        # with an ID that disagrees with its first timed point (12:00:30).
+        for name, untimed in (("untimed-0123456789ab", (0, 30, 60)), ("2026-03-14T12-00-00Z", (0,))):
+            with self.subTest(name=name):
+                key = self.trip(name, -31 * 86400, untimed=untimed, month="2026-03")
+                self.assert_merge_blocked(a, b, reason)
+                self.assertEqual(self.remove(key).status_code, 302)
+                self.assert_merge_blocked(a, b, "a removed trip from this device has no usable start time")
+                self.assertEqual(self.restore(key).status_code, 302)
+                self.delete_trip_files(key)
+        # Without an otherwise eligible next trip, no reason is shown.
+        self.trip("untimed-0123456789ab", 0, untimed=(0, 30, 60), month="2026-03")
+        self.delete_trip_files(b)
+        page = self.client.get(f"/trip/{a}").get_data(as_text=True)
+        self.assertNotIn("no usable start time", page)
+        self.assertIn("No eligible next trip", page)
+
+    def test_partial_trip_inside_a_merge_is_flagged_and_cannot_be_restored(self):
+        a, b = self.trip("a", 0), self.trip("b", 600, .01)
+        key = self.merged_key(self.merge(a, b))
+        # Uploaded after the merge, from inside its gap.
+        late = self.partial_trip(200)
+        trips = self.viewer.load_trips()[0]
+        self.assertEqual(self.viewer.trip_merges.trips_inside_merges(trips)[late]["trip_key"], key)
+        self.assertEqual(self.client.get("/?year=2026").get_data(as_text=True).count("Inside a merged trip"), 1)
+        self.assertEqual(self.remove(late).status_code, 302)
+        refused = self.restore(late)
+        self.assertEqual(refused.status_code, 409)
+        self.assertIn("A merged trip now covers this recording", refused.get_data(as_text=True))
+        # Timed points outside the merge don't flag it.
+        self.delete_trip_files(late)
+        self.partial_trip(3600)
+        self.assertEqual(self.viewer.trip_merges.trips_inside_merges(self.viewer.load_trips()[0]), {})
 
     def test_malformed_tracks_are_refused_without_hiding_originals(self):
         a, b = self.trip("a", 0), self.trip("b", 120, .001)

@@ -384,10 +384,8 @@ def _known_device(value):
     return isinstance(value, str) and value.strip().lower() not in ("", "unknown")
 
 
-def _unreadable_start(trip):
-    start = _parse_iso(trip.get("start_time"))
-    if start:
-        return start
+def _timestamp_id(trip):
+    """The UTC second a timestamp trip ID names, or None for any other ID."""
     # Firmware timestamp IDs are UTC. Month buckets and upload times cannot
     # establish chronology. Legacy/non-timestamp IDs give no timing evidence.
     key = trip.get("parts", [trip["trip_key"]])[0]
@@ -400,8 +398,39 @@ def _unreadable_start(trip):
     return None
 
 
+def _unreadable_start(trip):
+    return _parse_iso(trip.get("start_time")) or _timestamp_id(trip)
+
+
+def _partial_start(trip):
+    """The latest time a partly timed trip's recording can have begun, or None.
+
+    Ingest names a partly timed trip from its first timed point, which the
+    summary keeps as timed_from. When the two agree, the recording began at
+    that point or, through untimed points before it, earlier. A trip with no
+    timed point, an ID that isn't a timestamp, or an ID and summary that
+    disagree cannot be placed in time.
+    """
+    if trip.get("timing_status") != "partial":
+        return None
+    first, named = _parse_iso(trip.get("timed_from")), _timestamp_id(trip)
+    if first is None or named is None:
+        return None
+    first = first.astimezone(timezone.utc)
+    return first if first.replace(microsecond=0) == named else None
+
+
 REMOVED_BETWEEN = ("A trip removed from the log lies between these recordings. "
                    "Restore it to merge them, or leave them separate.")
+
+
+def _timing_block_reason(other):
+    """Why a same-device trip without a full start time blocks this merge."""
+    which = "a removed trip from this device" if other.get("removal") else "a trip from this device"
+    if _partial_start(other) is not None:
+        return f"Cannot establish the next trip: {which} with partial timing may fall between these recordings."
+    return (f"Cannot establish the next trip: {which} has no usable start time, "
+            "so it may fall between these recordings.")
 
 
 def next_trip(trip, trips, unreadable, removed=()):
@@ -415,20 +444,28 @@ def next_trip(trip, trips, unreadable, removed=()):
     is restored. Removed unreadable trips are left out on purpose; their
     miles are never counted, and removing one is how the admin clears the
     unreadable-summary warning.
+
+    A readable trip without a full start time (partial or untimed timing)
+    can't take part in the ordering. A partly timed one is placed by
+    _partial_start() and blocks only if it may have begun between the two
+    recordings; one that can't be placed blocks every merge for its device.
+    Removed ones count the same way, since their miles come back on restore.
     """
     device = trip.get("device_id")
     # Ingest uses the literal "unknown" when neither header nor GPX creator
     # identifies a device; two such recordings do not establish one device.
     if not _known_device(device):
         return None, ""
+    current_start = _parse_iso(trip.get("start_time"))
+    if current_start is None:
+        return None, ""
     same = [t for t in [*trips, *removed] if t.get("device_id") == device]
-    if any(not _parse_iso(t.get("start_time")) for t in same):
+    ordered = sorted((t for t in same if _parse_iso(t.get("start_time"))),
+                     key=lambda t: (_parse_iso(t["start_time"]), t["trip_key"]))
+    index = next(i for i, t in enumerate(ordered) if t["trip_key"] == trip["trip_key"])
+    if index + 1 == len(ordered):
         return None, ""
-    same.sort(key=lambda t: (_parse_iso(t["start_time"]), t["trip_key"]))
-    index = next(i for i, t in enumerate(same) if t["trip_key"] == trip["trip_key"])
-    if index + 1 == len(same):
-        return None, ""
-    candidate = same[index + 1]
+    candidate = ordered[index + 1]
     # Legacy summaries predate recorded_until. end_time is the best available
     # boundary; never substitute the upload time, which can be days later.
     end = _parse_iso(trip.get("recorded_until")) or _parse_iso(trip.get("end_time"))
@@ -436,7 +473,19 @@ def next_trip(trip, trips, unreadable, removed=()):
     if end and timedelta(0) <= start - end <= MERGE_MAX_GAP:
         if candidate.get("removal"):
             return None, REMOVED_BETWEEN
-        current_start = _parse_iso(trip["start_time"])
+        # Untimed points before a partly timed trip's first timed point can
+        # reach back before it, so the margin runs to the end of the next
+        # trip's recording. One tracker records one trip at a time: a trip
+        # first timed after that end can't have begun in the gap without
+        # spanning the whole next trip.
+        next_end = max([start, *(e for e in (_parse_iso(candidate.get("recorded_until")),
+                                            _parse_iso(candidate.get("end_time"))) if e)])
+        for other in same:
+            if _parse_iso(other.get("start_time")):
+                continue
+            first = _partial_start(other)
+            if first is None or current_start <= first <= next_end:
+                return None, _timing_block_reason(other)
         for damaged in unreadable:
             if damaged.get("folder_reason") in ("duplicate", "ingest_refused", "saved_keys", "unused_merge",
                                                 "not_folder", "link_not_folder", "unwritable"):
@@ -460,8 +509,13 @@ def next_trip(trip, trips, unreadable, removed=()):
 
 
 def recorded_span(trip):
-    """(start, end) of a readable trip's recording, or None without both."""
-    start = _parse_iso(trip.get("start_time"))
+    """(start, end) of a readable trip's recording, or None without both.
+
+    A partly timed trip that _partial_start() can place gives the span of
+    its timed points. Untimed points may lie outside it, so an overlap found
+    with it is real, though one can be missed.
+    """
+    start = _parse_iso(trip.get("start_time")) or _partial_start(trip)
     ends = [e for e in (_parse_iso(trip.get("recorded_until")), _parse_iso(trip.get("end_time"))) if e]
     return (start, max(ends)) if start and ends else None
 

@@ -1360,6 +1360,15 @@ belongs to this device and could fall between these recordings. Usable start
 times or UTC timestamp trip IDs can rule out damage outside that interval;
 damage known to belong to another device does not block the action. The trip
 page explains when a damaged summary prevents establishing the next trip.
+A readable trip from this device without a full start time is placed the same
+way. A partly timed trip whose timestamp trip ID matches its first timed point
+(`timed_from`) blocks only when that point falls between the earlier
+recording's start and the later recording's final timestamp: untimed points
+before it could reach back into the gap, but one tracker records one trip at a
+time. A wholly untimed trip, or a partly timed one whose ID doesn't match,
+can't be placed and blocks every merge for its device. Trips removed from the
+log count the same way, since restoring one brings its miles back. The trip
+page names the cause.
 
 The merged trip replaces its parts in the list, map, both exports and totals.
 For traceability, exported `trip_id` remains the first recording's trip ID;
@@ -1391,7 +1400,9 @@ stretch is already counted. If another recording from the same device, from
 inside that gap, is uploaded after the merge (the tracker was away from home
 when it was driven), the viewer would count the drive twice. The trip list
 marks such a trip **Inside a merged trip**, and the admin year review lists
-them in "Trips inside a merged trip". Totals and exports are not changed for
+them in "Trips inside a merged trip". A partly timed recording is checked by
+its timed points, so one whose timed points all lie outside the merge isn't
+marked. Totals and exports are not changed for
 you: open the merged trip and undo the merge (then merge the three recordings
 in order), or, as admin, remove the later recording.
 
