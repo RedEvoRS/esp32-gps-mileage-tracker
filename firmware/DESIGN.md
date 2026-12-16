@@ -315,14 +315,15 @@ its commit, in the 5x8 font on up to two lines; `Debug OFF` has no version.
   every later moving fix, and a stopped fix stays while it is within
   `RESUME_DEPART_SLACK_M` (3 m) of that, until the run reaches a fix within
   3 m of the anchor (the car was back at the stop) and meets an earlier
-  stopped fix. Held fixes before the run are dropped only if none of them got
-  `RESUME_PARKED_M` (20.4 m, the largest spread of parked worst-sky fixes in
-  the #900 measurements) from the anchor; otherwise the whole held run is
-  written, as before. The run starts at its first moving fix, and carries any
-  `<trkseg>` break the dropped fixes had, so the server's straight step from
-  the last written fix keeps the net displacement of anything dropped. Only
-  back-and-forth inside the wander radius is lost, which the firmware can't
-  tell from noise, so the rule errs low. Points are dropped, never moved.
+  stopped fix. Held fixes before the run are dropped only if none of them
+  got `RESUME_PARKED_M` (20.4 m, the largest parked-noise span observed
+  while tuning #906, also used by the parked-noise tests) from the anchor;
+  otherwise the whole held run is written, as before. The run starts at its
+  first moving fix, and carries any `<trkseg>` break the dropped fixes had,
+  so the server's straight step from the last written fix keeps the net
+  displacement of anything dropped. Only back-and-forth inside the wander
+  radius is lost, which the firmware can't tell from noise, so the rule errs
+  low. Points are dropped, never moved.
   Deadline expiry, low storage and power-off discard everything still held.
   Because parked GPS noise can wander roughly 20 m, any move after a stop that
   never reaches 30 m from the stop anchor before cooldown ends or power-off—such

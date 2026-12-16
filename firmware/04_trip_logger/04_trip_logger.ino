@@ -189,8 +189,8 @@ static constexpr uint32_t RESUME_GRACE_GAP_MS = 10UL * 1000;
 // last sat at the stop, or from where its distance from the stop anchor stops
 // falling (within the slack) on the way to the confirming fix. 3 m covers
 // stopped-fix jitter in real stop-and-go creeps; earlier fixes are dropped only
-// if they all stayed inside the parked-wander radius (#900's worst-sky
-// measurements: no two parked fixes more than 20.4 m apart).
+// if they all stayed inside the parked-wander radius: the largest parked-noise
+// span observed while tuning #906, which G39's parked-noise tests also use.
 static constexpr double   RESUME_DEPART_SLACK_M = 3.0;
 static constexpr double   RESUME_PARKED_M = 20.4;
 // At 1 Hz, a 5-minute COOLDOWN plus the 20 s grace (320 s) holds at most 319
