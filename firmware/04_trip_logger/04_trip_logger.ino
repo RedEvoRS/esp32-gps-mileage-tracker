@@ -178,10 +178,25 @@ static constexpr float    HACC_ARM_M      = 5.0f;
 static constexpr float    HACC_TRIP_M     = 10.0f;
 static constexpr unsigned RESUME_FIXES    = 3; // in-trip-trusted moving fixes in held run
 static constexpr double   RESUME_METERS   = 30.0; // displacement from fixed stop anchor
-// At 1 Hz, a 5-minute COOLDOWN (300 s) holds at most 299 fixes before expiry,
-// so 320 static slots (~15 KiB DRAM) cover the full cooldown without overflow
-// even for continuous motion under 30 m. Consecutive held stopped fixes also
-// collapse to their endpoints to keep confirmation flushes compact and fast.
+// Bounded resume grace (#909): a held run whose newest fix is moving, with a
+// trusted moving fix in the last RESUME_GRACE_GAP_MS, may confirm for up to
+// RESUME_GRACE_MS after COOL_MS. A drive-off that starts in the last seconds
+// of a stop then resumes instead of splitting the trip. Parked noise rarely
+// keeps both conditions and still ends at COOL_MS; nothing passes the cap.
+static constexpr uint32_t RESUME_GRACE_MS     = 20UL * 1000;
+static constexpr uint32_t RESUME_GRACE_GAP_MS = 10UL * 1000;
+// Departure run (#911): on resume, held fixes are written from where the car
+// last sat at the stop, or from where its distance from the stop anchor stops
+// falling (within the slack) on the way to the confirming fix. 3 m covers
+// stopped-fix jitter in real stop-and-go creeps; earlier fixes are dropped only
+// if they all stayed inside the parked-wander radius (#900's worst-sky
+// measurements: no two parked fixes more than 20.4 m apart).
+static constexpr double   RESUME_DEPART_SLACK_M = 3.0;
+static constexpr double   RESUME_PARKED_M = 20.4;
+// At 1 Hz, a 5-minute COOLDOWN plus the 20 s grace (320 s) holds at most 319
+// fixes before expiry, so 320 static slots (~15 KiB DRAM) cover it without
+// overflow even for continuous motion under 30 m. Consecutive held stopped fixes
+// also collapse to their endpoints to keep confirmation flushes compact and fast.
 static constexpr size_t   RESUME_CAPACITY = 320;
 // Matches server/common/trip_summary.py MAX_HDOP: preserve good-HDOP stop
 // endpoints when collapsing a long held stop so server distance stays exact.
@@ -507,6 +522,7 @@ enum TripState { IDLE, ARMING, ACTIVE, COOLDOWN, FINALIZING };
 static TripState gState = IDLE;
 static uint32_t  gArmT0 = 0, gCoolT0 = 0, gTripT0 = 0;
 static unsigned  gResumeFixes = 0;
+static uint32_t  gLastResumeMoveMs = 0; // newest trusted moving fix in the held run
 static uint32_t  gFsCheckT0 = 0;        // last free-space check during a trip
 static uint32_t  gFullWarnT0 = 0;       // last "storage full" log line
 static bool      gFullWarned = false;
@@ -523,7 +539,9 @@ static size_t gArmHead = 0, gArmCount = 0;
 // Hold a COOLDOWN confirmation run (moving fixes plus later stopped fixes in
 // time order) and write it only on resume. Stopped runs collapse to their first
 // and last fix (plus first/last HDOP <= 5.0 fix if an endpoint exceeds 5.0).
-// At 1 Hz, 320 slots exceed the 300 s cooldown so overflow cannot occur; if a
+// On resume only the departure run is written (resumeDepartureStart()), so
+// parked wander held earlier in the stop never reaches the GPX (#911).
+// At 1 Hz, 320 slots cover the 300 s cooldown plus its 20 s resume grace; if a
 // higher-rate receiver (>1 Hz) still fills the buffer, interior consecutive
 // moving fixes are thinned by half (keeping endpoints and path shape), and as
 // a last resort leading fixes drop up to the next moving fix so the server
@@ -1427,6 +1445,67 @@ static void resumeBufPush(const Fix& fx) {
     gResumeBuf[gResumeCount++] = held;
 }
 
+// Whether COOLDOWN has run out at `now` (#909). Before COOL_MS it never has;
+// from COOL_MS + RESUME_GRACE_MS it always has. In between it has unless the
+// held run is visibly pulling away: no trusted stopped fix now, a moving
+// newest held fix, and a trusted moving fix within RESUME_GRACE_GAP_MS.
+// The grace never outlasts the buffer: 320 s at 1 Hz fits RESUME_CAPACITY.
+static bool cooldownExpired(uint32_t now, bool trustedStopped) {
+    const uint32_t elapsed = uint32_t(now - gCoolT0);
+    if (elapsed < COOL_MS) return false;
+    if (elapsed >= COOL_MS + RESUME_GRACE_MS) return true;
+    if (trustedStopped || gResumeFixes == 0 || gResumeCount == 0) return true;
+    if (gResumeBuf[gResumeCount - 1].speedMps <= END_MPS) return true;
+    return uint32_t(now - gLastResumeMoveMs) > RESUME_GRACE_GAP_MS;
+}
+
+// First held fix to write when the resume confirms on gResumeBuf[n - 1] (#911).
+// In poor sky a parked car yields trusted "moving" fixes that wander within
+// about 20 m of the stop (#897, #898). The firmware never counted them, but
+// the server sums every GPX step with a moving end, so writing minutes of that
+// wander added up to a few hundred metres per stop. Real creeps in stop-and-go
+// traffic move steadily away from the stop (#906); wander keeps coming back.
+//
+// Walk back from the confirming fix to find the departure run. A moving fix
+// stays in it if it is no farther from the stop anchor than every later moving
+// fix: the car was pulling away. A stopped fix stays if it is within
+// RESUME_DEPART_SLACK_M of that, for jitter while the car waits between creeps.
+// Once the run holds a fix within the slack of the anchor, the car was back at
+// the stop, and an earlier stopped fix ends the run. Everything before the run
+// is dropped only if none of it got RESUME_PARKED_M from the anchor, so
+// movement that left the parked-wander radius (a lap of a car park, say) is
+// written as before. The run then starts at its first moving fix, so the
+// server's straight step from the last written fix keeps the net displacement
+// of anything dropped and loses only back-and-forth inside the wander radius,
+// which the firmware can't tell from noise. Points are dropped, never moved,
+// so the GPX stays raw receiver output.
+static size_t resumeDepartureStart(size_t n) {
+    auto anchorM = [](const Fix& f) { return haversineM(gStopLat, gStopLon, f.lat, f.lon); };
+    double nearestMoving = anchorM(gResumeBuf[n - 1]);
+    bool atStop = false;
+    size_t start = n - 1;
+    for (size_t i = n - 1; i-- > 0;) {
+        const double d = anchorM(gResumeBuf[i]);
+        if (gResumeBuf[i].speedMps > END_MPS) {
+            if (d > nearestMoving) break;
+            nearestMoving = d;
+        } else if (atStop || d > nearestMoving + RESUME_DEPART_SLACK_M) {
+            break;
+        }
+        start = i;
+        atStop = atStop || d <= RESUME_DEPART_SLACK_M;
+    }
+    if (start == 0) return 0;
+    for (size_t i = 0; i < start; ++i)
+        if (anchorM(gResumeBuf[i]) >= RESUME_PARKED_M) return 0;
+    // The confirming fix is moving, so this stops by n - 1.
+    while (gResumeBuf[start].speedMps <= END_MPS) ++start;
+    // Keep any GPS gap (<trkseg> break) that the dropped fixes carried.
+    for (size_t i = 0; i < start; ++i)
+        gResumeBuf[start].newSegment = gResumeBuf[start].newSegment || gResumeBuf[i].newSegment;
+    return start;
+}
+
 // The five-state machine, driven once per fix.
 static void tripFsmOnFix(const Fix& fx) {
     const uint32_t now = fx.monoMs;
@@ -1480,7 +1559,7 @@ static void tripFsmOnFix(const Fix& fx) {
         break;
     case COOLDOWN:
         if (!fx.speedTrusted) {
-            if (tripStorageLow(now) || now - gCoolT0 >= COOL_MS) {
+            if (tripStorageLow(now) || cooldownExpired(now, false)) {
                 resumeBufReset();
                 gResumeFixes = 0;
                 gState = FINALIZING;
@@ -1499,8 +1578,9 @@ static void tripFsmOnFix(const Fix& fx) {
         // instead of being dropped at every stop. Parked noise still stays inside
         // 30 m and is dropped at the original 5-minute deadline or power-off.
         recordLastFix = false;
-        // Keep the original deadline while collecting evidence of movement.
-        if (tripStorageLow(now) || now - gCoolT0 >= COOL_MS) {
+        // Keep the original deadline while collecting evidence of movement,
+        // plus the bounded grace for a pull-away already under way (#909).
+        if (tripStorageLow(now) || cooldownExpired(now, speed <= END_MPS)) {
             resumeBufReset();
             gResumeFixes = 0;
             gState = FINALIZING;
@@ -1509,12 +1589,14 @@ static void tripFsmOnFix(const Fix& fx) {
         resumeBufPush(fx);
         if (speed <= END_MPS) break;
         ++gResumeFixes;
+        gLastResumeMoveMs = now;
         if (gResumeFixes >= RESUME_FIXES &&
             haversineM(gStopLat, gStopLon, fx.lat, fx.lon) >= RESUME_METERS) {
             const size_t n = gResumeCount;
+            const size_t first = resumeDepartureStart(n);
             resumeBufReset();
             bool ok = true;
-            for (size_t i = 0; i < n; ++i) {
+            for (size_t i = first; i < n; ++i) {
                 if (!writeOrBufferTrkpt(gResumeBuf[i])) {
                     ok = false;
                     gState = FINALIZING;
@@ -4366,6 +4448,13 @@ void loop() {
     if ((gState == ACTIVE || gState == COOLDOWN) && gHaveLastFix &&
         millis() - gLastFixMonoMs > FIX_LOSS_END_MS) {
         Serial.println("No GPS fix for 5 min during trip -- finalizing.");
+        endTrip();
+    }
+    // Cooldown has a hard end too (#909): with no fix to drive the FSM after
+    // the deadline, close at COOL_MS + RESUME_GRACE_MS, not 5 min after the
+    // last fix. Anything still held is unconfirmed and is dropped.
+    if (gState == COOLDOWN && millis() - gCoolT0 >= COOL_MS + RESUME_GRACE_MS) {
+        Serial.println("Cooldown over without a fix -- finalizing.");
         endTrip();
     }
 

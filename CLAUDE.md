@@ -314,12 +314,19 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   <=1.0 m/s / 10 m during a trip and to resume. In COOLDOWN, stopped fixes
   before any moving fix write straight away; once a trusted moving fix >2 mph
   arrives, moving and later stopped fixes stay held in time order in a
-  320-slot static buffer (covering the full 300 s cooldown at 1 Hz; runs of
-  held stopped fixes collapse to their first/last and good-HDOP endpoints).
-  Rejected fixes stay unrecorded without clearing the run. Resume confirms on
-  a trusted moving fix >=30 m from the fixed stop anchor once the held run
-  has >=3 cumulative trusted moving fixes, keeping the original deadline; on
-  confirm, the buffer flushes in order (including across size splits). If a
+  320-slot static buffer (covering the 300 s cooldown plus its 20 s grace at
+  1 Hz; runs of held stopped fixes collapse to their first/last and good-HDOP
+  endpoints). Rejected fixes stay unrecorded without clearing the run. Resume
+  confirms on a trusted moving fix >=30 m from the fixed stop anchor once the
+  held run has >=3 cumulative trusted moving fixes, keeping the original
+  deadline except for a bounded grace: a held run whose newest fix is moving,
+  with a trusted moving fix in the last 10 s and no trusted stopped fix, may
+  confirm up to 20 s past it (320 s hard cap; `loop()` also finalizes a
+  COOLDOWN trip at 320 s with no fix). On confirm, the buffer flushes in order
+  (including across size splits) from the departure run: held fixes before it
+  are dropped, not moved, only when all stayed within 20.4 m of the anchor
+  (parked wander), and the run starts at a moving fix so the server bridges
+  the net displacement. If a
   >1 Hz receiver fills the buffer, interior moving runs thin by half (or
   evict to the next moving fix), never writing unconfirmed points; expiry,
   low storage or power-off drops the buffer. Moves that never get 30 m from a

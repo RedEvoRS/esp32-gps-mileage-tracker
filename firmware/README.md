@@ -1154,14 +1154,20 @@ How it behaves once flashed:
   it does not change GPX times.
   Rejected speeds count as stopped: arming resets, or an active trip enters
   its normal five-minute cooldown. Rejected points enter neither GPX nor
-  the distance total, and distance never bridges across them. Leaving
-  cooldown requires three consecutive trusted fixes above 2 mph; any other
-  fix resets that count, while the original five-minute deadline keeps
-  running. Trusted cooldown fixes still enter GPX without adding distance.
-  The third moving fix resumes ACTIVE and establishes a
-  new distance baseline, without bridging across cooldown. A gap over
-  five seconds between accepted points starts a new track segment. The
-  separate five-minute watchdog still ends a trip if all fixes disappear.
+  the distance total, and distance never bridges across them. Trusted
+  stopped fixes in cooldown enter GPX straight away without adding distance
+  until the first trusted fix above 2 mph; from then on, fixes are held.
+  Leaving cooldown requires three trusted fixes above 2 mph (not necessarily
+  consecutive) and a trusted moving fix at least 30 m from where the car
+  stopped. The five-minute deadline keeps running, except that a pull-away
+  already under way may confirm up to 20 s past it (see `DESIGN.md`). The
+  confirming fix resumes ACTIVE and establishes a new distance baseline,
+  without bridging across cooldown. Held fixes are then written from where
+  the car pulled away; earlier held fixes that never got 20.4 m from the stop
+  are dropped as parked GPS wander. A gap over five seconds between accepted
+  points starts a new track segment. The separate five-minute watchdog still
+  ends a trip if all fixes disappear, and a trip still in cooldown closes
+  320 s after it stopped even with no fix.
   Fallback is disabled until boot GPS configuration finishes, whether it
   succeeds or gives up after five attempts. Until then, speeds without
   fresh, accurate NAV-PVT stay untrusted. If NAV-PVT is absent for more

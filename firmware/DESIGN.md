@@ -285,25 +285,54 @@ its commit, in the 5x8 font on up to two lines; `Debug OFF` has no version.
   intermediate fixes). The stop anchor is the fix that entered cooldown, or
   the preceding trusted ACTIVE fix if the entering fix was rejected; it does
   not follow parked wander or change during a size split.
-  At 1 Hz, 320 slots exceed the full 300-second cooldown so the buffer cannot
-  overflow. If a higher-rate receiver (>1 Hz) still fills it, interior runs of
+  At 1 Hz, 320 slots cover the 300-second cooldown plus its 20-second resume
+  grace, so the buffer cannot overflow. If a higher-rate receiver (>1 Hz) still fills it, interior runs of
   three or more moving fixes thin by half (keeping endpoints and path shape),
   and as a last resort leading fixes drop up to the next moving fix so the
   server bridges from `gLastFix`; overflow never writes unconfirmed fixes to
   disk, so parked noise stays out of GPX.
-  The original 300-second deadline stays in force, and expiry takes precedence
-  over resume. On confirmation, `gResumeBuf` writes chronologically, splitting
-  safely between points if needed; the confirming fix starts a new firmware
-  distance baseline without bridging across cooldown or rejected fixes.
+  The original 300-second deadline (`COOL_MS`) stays in force, with one
+  bounded exception (`cooldownExpired()`): a held run that is visibly pulling
+  away may keep collecting for up to `RESUME_GRACE_MS` (20 seconds) past it.
+  That needs a moving newest held fix, a trusted moving fix within the last
+  `RESUME_GRACE_GAP_MS` (10 seconds) and no trusted stopped fix since the
+  deadline; any of those failing, or the 320-second cap, ends cooldown, and
+  expiry still takes precedence over resume. A drive-off that starts in the
+  last seconds of a five-minute stop therefore resumes the same trip instead
+  of splitting it (and, in sky that rejects its first fixes, losing the rest
+  of the drive), while parked noise that stalls, or reports a stopped fix,
+  ends at 300 seconds as before. Stopped fixes written before any moving fix
+  keep the plain 300-second deadline. If no fix arrives at all, `loop()`
+  finalizes a COOLDOWN trip at 320 seconds after `gCoolT0`.
+  On confirmation, `gResumeBuf` writes chronologically from
+  `resumeDepartureStart()`, splitting safely between points if needed; the
+  confirming fix starts a new firmware distance baseline without bridging
+  across cooldown or rejected fixes. The firmware never counted held parked
+  wander, but the server counts every GPX step with a moving end, so writing
+  minutes of poor-sky wander added up to a few hundred metres per stop.
+  `resumeDepartureStart()` walks back from the confirming fix: a moving fix
+  stays in the departure run while it is no farther from the stop anchor than
+  every later moving fix, and a stopped fix stays while it is within
+  `RESUME_DEPART_SLACK_M` (3 m) of that, until the run reaches a fix within
+  3 m of the anchor (the car was back at the stop) and meets an earlier
+  stopped fix. Held fixes before the run are dropped only if none of them got
+  `RESUME_PARKED_M` (20.4 m, the largest spread of parked worst-sky fixes in
+  the #900 measurements) from the anchor; otherwise the whole held run is
+  written, as before. The run starts at its first moving fix, and carries any
+  `<trkseg>` break the dropped fixes had, so the server's straight step from
+  the last written fix keeps the net displacement of anything dropped. Only
+  back-and-forth inside the wander radius is lost, which the firmware can't
+  tell from noise, so the rule errs low. Points are dropped, never moved.
   Deadline expiry, low storage and power-off discard everything still held.
   Because parked GPS noise can wander roughly 20 m, any move after a stop that
-  never reaches 30 m from the stop anchor before the deadline or power-off—such
+  never reaches 30 m from the stop anchor before cooldown ends or power-off—such
   as moving to the next parking space, circling a tight parking-garage ramp,
   or a final short creep right before parking—is not recorded. A drive-off in
-  the final few seconds before a five-minute stop expires can also hit the
-  deadline before reaching 30 m. Real multipath can jump beyond 30 m even when
-  its accuracy estimates pass, so this is a conservative noise filter, not
-  proof of motion. Garage behavior still needs real receiver measurements.
+  the final second or two of a five-minute stop, or a crawl too slow to reach
+  30 m within the grace, can still end the trip before it confirms. Real
+  multipath can jump beyond 30 m even when its accuracy estimates pass, so
+  this is a conservative noise filter, not proof of motion. Garage behavior
+  still needs real receiver measurements.
 - **FINALIZING:** `endTrip()` runs in the same FSM pass that requests it,
   rather than waiting for another fix. Ordinary completion returns to
   IDLE; size splitting can immediately start another piece. Write failures
@@ -339,6 +368,11 @@ five-minute interval equals `COOL_MS`, but the clocks are independent:
 cooldown starts on the first stopped or rejected fix (`gCoolT0`) and is
 checked on each fix; the watchdog starts at the last valid RMC and runs
 even without another fix. Neither requires cooldown to expire first.
+Cooldown has its own hard end in `loop()` as well: a trip still in
+COOLDOWN 320 seconds (`COOL_MS + RESUME_GRACE_MS`) after `gCoolT0` is
+finalized even with no fix to drive the FSM, so GPS silence after the
+deadline no longer keeps a stopped trip open for five minutes after the
+last fix.
 
 The power-management unit (PMU) supplies the USB bus-voltage (VBUS) state.
 `pollPmu()` clears only the INTSTS1..3 bits read in the current batch using
