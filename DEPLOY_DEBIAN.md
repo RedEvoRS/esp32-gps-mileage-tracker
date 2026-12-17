@@ -864,7 +864,11 @@ recording's final timestamp (`recorded_until`). Older summaries fall back to
 `end_time` (last movement), never upload time. Both GPX files and reliable
 start/device information are required. An unreadable summary blocks merging
 only if its device is unknown or it could be an intervening trip from this
-device; repair that summary first. A folder problem that leaves trips
+device; repair that summary first. A trip from this device marked **Partial
+timing** blocks merging only when its first timed point falls between the
+start of the earlier recording and the end of the later one; a trip from this
+device with no usable time blocks every merge for that device. Removed trips
+count the same way. A folder problem that leaves trips
 unreadable also blocks suggestions until the folder is fixed. When two saved
 month names point to the same folder, healthy trips under the name in use can
 still have suggestions. The trip page explains any block.

@@ -196,6 +196,54 @@ static std::string field(const std::string& pt, const char* tag) {
     size_t a = pt.find(open); if (a == std::string::npos) return "";
     a += open.size(); return pt.substr(a, pt.find(close, a) - a);
 }
+// Server distance as server/common/trip_summary.py counts it: skip HDOP > 5.0,
+// count a step when either end is moving (> 2 mph). Tests never make jumps
+// over 60 m/s, so that check is left out; <trkseg> joins count the same way.
+struct ServerPt { double lat, lon; float speed, hdop; };
+static ServerPt serverPt(const std::string& pt) {
+    auto attr = [&](const char* name) {
+        const std::string key = std::string(name) + "=\"";
+        const size_t a = pt.find(key) + key.size();
+        return atof(pt.substr(a, pt.find('"', a) - a).c_str());
+    };
+    return {attr("lat"), attr("lon"), float(atof(field(pt, "speed").c_str())),
+            float(atof(field(pt, "hdop").c_str()))};
+}
+static double serverStep(const ServerPt& a, const ServerPt& b) {
+    if (a.speed <= END_MPS && b.speed <= END_MPS) return 0;
+    return haversineM(a.lat, a.lon, b.lat, b.lon);
+}
+static double serverMeters(const std::string& gpx) {
+    double meters = 0;
+    bool have = false;
+    ServerPt last{};
+    for (const auto& pt : trkpts(gpx)) {
+        const ServerPt p = serverPt(pt);
+        if (p.hdop > RESUME_COMPACT_MAX_HDOP) continue;
+        if (have) meters += serverStep(last, p);
+        last = p; have = true;
+    }
+    return meters;
+}
+// What v1.15 would have added on resume: the whole held run after the last
+// written fix (gLastFix), excluding the confirming fix that is still to come.
+static double heldServerMeters() {
+    double meters = 0;
+    ServerPt last{gLastFix.lat, gLastFix.lon, gLastFix.speedMps, gLastFix.hdop};
+    for (size_t i = 0; i < gResumeCount; ++i) {
+        const Fix& f = gResumeBuf[i];
+        const ServerPt p{f.lat, f.lon, f.speedMps, f.hdop};
+        meters += serverStep(last, p);
+        last = p;
+    }
+    return meters;
+}
+static int countSpeed(const std::vector<std::string>& pts, size_t from, const char* speed) {
+    int n = 0;
+    for (size_t i = from; i < pts.size(); ++i) n += field(pts[i], "speed") == speed;
+    return n;
+}
+
 static void dump(const char* test) {
     int i = 0;
     for (auto& f : tripFiles()) {
@@ -1566,6 +1614,292 @@ int main(int argc, char** argv) {
         CHECK(ordered && moved == 10 && stopped == 8 && haversineM(anchorLat, gLon, gLat, gLon) >= 30.0,
               "all 5 earlier creeps (10 moving + 8 stop endpoints) preserved in strict chronological order");
         endTrip(); dump("G43");
+    }
+
+    printf("G44 bounded resume grace after the five-minute deadline (#909)\n");
+    {
+        CHECK(RESUME_GRACE_MS == 20000 && RESUME_GRACE_GAP_MS == 10000 &&
+              (COOL_MS + RESUME_GRACE_MS) / 1000 <= RESUME_CAPACITY,
+              "20 s grace, 10 s movement gap, and 320 s of 1 Hz fixes fit the held buffer");
+        // Stop for `stopped` fixes (the first one enters cooldown), as the routes in #909 do.
+        auto stopFor = [](int stopped, std::string& path, uint32_t& coolT0, size_t& written) {
+            resetWorld(); run(15, 60, true, false, 100);
+            path = gTripPath;
+            run(0, 1, true, false, 100);
+            coolT0 = gCoolT0;
+            run(0, stopped - 1, true, false, 100);
+            written = trkpts(g_disk.files[path]).size();
+        };
+        std::string path; uint32_t coolT0 = 0; size_t written = 0;
+
+        // A 5 m/s pull-away confirms on its 7th moving fix (35 m). After a 294-297 s
+        // stop the five-minute deadline lands inside it; v1.15 split the trip there.
+        for (int stopped : {294, 295, 296, 297}) {
+            stopFor(stopped, path, coolT0, written);
+            run(5, 6, true, false, 100);
+            CHECK(gState == COOLDOWN && gResumeFixes == 6 && trkpts(g_disk.files[path]).size() == written,
+                  "the first six moving fixes of the pull-away stay held");
+            run(5, 1, true, false, 100);
+            const auto pts = trkpts(g_disk.files[path]);
+            CHECK(gState == ACTIVE && gTripPath == path && tripFiles().size() == 1 &&
+                  gLastFixMonoMs - coolT0 == uint32_t(stopped + 6) * 1000 && !logCount("Trip finalized") &&
+                  pts.size() == written + 7 && countSpeed(pts, written, "5.00") == 7,
+                  "a deadline mid-pull-away resumes the same trip and writes every held fix");
+            run(15, 20, true, false, 100);
+            endTrip();
+            CHECK(tripFiles().size() == 1 && logCount("Trip finalized") == 1,
+                  "the stop and the drive after it are one trip");
+            if (stopped == 296) dump("G44_pullaway");
+        }
+
+        // A 3 mph (1.35 m/s) pull-away after a 296 s stop needs 23 fixes for 30 m.
+        stopFor(296, path, coolT0, written);
+        run(1.35f, 22, true, false, 100);
+        CHECK(gState == COOLDOWN && gResumeFixes == 22 && gLastFixMonoMs - coolT0 == 317000,
+              "a 3 mph crawl is still held 17 s into the grace");
+        run(1.35f, 1, true, false, 100);
+        CHECK(gState == ACTIVE && gTripPath == path && gLastFixMonoMs - coolT0 == 318000 &&
+              trkpts(g_disk.files[path]).size() == written + 23,
+              "a slow pull-away confirms within the 20 s grace as one trip");
+        endTrip();
+
+        // The same crawl after a 299 s stop needs until 321 s: the hard cap ends it at 320 s.
+        stopFor(299, path, coolT0, written);
+        run(1.35f, 21, true, false, 100);
+        CHECK(gState == COOLDOWN && gLastFixMonoMs - coolT0 == 319000,
+              "steady movement keeps the grace open just below the cap");
+        run(1.35f, 1, true, false, 100);
+        CHECK(gState == IDLE && gLastFixMonoMs - coolT0 == COOL_MS + RESUME_GRACE_MS &&
+              gResumeCount == 0 && gResumeFixes == 0 && logCount("Trip finalized") == 1 &&
+              trkpts(g_disk.files[path]).size() == written &&
+              g_disk.files[path].find("</gpx>") != std::string::npos,
+              "the hard cap finalizes at COOL_MS + RESUME_GRACE_MS and drops the held run");
+        run(1.35f, 2, true, false, 100);
+        CHECK(gState == IDLE && tripFiles().size() == 1, "a crawl below 5 mph doesn't start a new trip");
+
+        // A trusted stopped fix after COOL_MS ends the grace at once.
+        stopFor(296, path, coolT0, written);
+        run(5, 5, true, false, 100);
+        CHECK(gState == COOLDOWN && gLastFixMonoMs - coolT0 == COOL_MS && gResumeFixes == 5,
+              "a pull-away fix at exactly COOL_MS is held in the grace");
+        run(0, 1, true, false, 100);
+        CHECK(gState == IDLE && gLastFixMonoMs - coolT0 == COOL_MS + 1000 && gResumeCount == 0 &&
+              trkpts(g_disk.files[path]).size() == written,
+              "a trusted stopped fix during the grace finalizes and drops the held run");
+
+        // A held moving run more than 10 s old doesn't extend the deadline (stale noise).
+        stopFor(280, path, coolT0, written);
+        run(3.0f, 6, true, false, 100);                         // held, 280-285 s
+        run(3.0f, 14, true, false, 1001);                       // rejected, 286-299 s
+        CHECK(gState == COOLDOWN && gResumeFixes == 6, "rejected fixes keep the held run before the deadline");
+        run(3.0f, 1, true, false, 1001);
+        CHECK(gState == IDLE && gLastFixMonoMs - coolT0 == COOL_MS && trkpts(g_disk.files[path]).size() == written,
+              "a moving run last seen 15 s before the deadline ends at exactly COOL_MS");
+        // Movement seen 5 s before the deadline keeps it open for 10 s after that fix, no longer.
+        stopFor(290, path, coolT0, written);
+        run(3.0f, 6, true, false, 100);                         // held, 290-295 s
+        run(3.0f, 10, true, false, 1001);                       // rejected, 296-305 s
+        CHECK(gState == COOLDOWN && gLastFixMonoMs - coolT0 == 305000,
+              "rejected fixes within 10 s of the last moving fix keep the grace");
+        run(3.0f, 1, true, false, 1001);
+        CHECK(gState == IDLE && gLastFixMonoMs - coolT0 == 306000 && trkpts(g_disk.files[path]).size() == written,
+              "the grace ends 11 s after the last trusted moving fix");
+
+        // GPS silence after the deadline: the loop closes the trip at 320 s, not 600 s.
+        stopFor(296, path, coolT0, written);
+        run(5, 4, true, false, 100);                            // held, 296-299 s
+        run(0, 20, false);                                      // no fix, 300-319 s
+        g_millis = coolT0 + COOL_MS + RESUME_GRACE_MS - 1; loop();
+        CHECK(gState == COOLDOWN, "silence alone doesn't end the grace before its cap");
+        g_millis += 1; loop();
+        CHECK(gState == IDLE &&
+              logCount("Cooldown over without a fix") == 1 && !logCount("No GPS fix for 5 min") &&
+              gResumeCount == 0 && trkpts(g_disk.files[path]).size() == written &&
+              g_disk.files[path].find("</gpx>") != std::string::npos,
+              "GPS silence after the deadline finalizes at COOL_MS + RESUME_GRACE_MS");
+        // Silence with nothing held closes at the same cap.
+        stopFor(100, path, coolT0, written);
+        run(0, 219, false);
+        g_millis = coolT0 + COOL_MS + RESUME_GRACE_MS - 1; loop();
+        CHECK(gState == COOLDOWN, "a stop that goes silent stays open until the cap");
+        g_millis += 1; loop();
+        CHECK(gState == IDLE &&
+              logCount("Cooldown over without a fix") == 1 && trkpts(g_disk.files[path]).size() == written,
+              "a silent stop closes at 320 s instead of five minutes after its last fix");
+        dump("G44");
+    }
+
+    printf("G45 a resume writes the departure run, not parked wander (#911)\n");
+    {
+        CHECK(RESUME_DEPART_SLACK_M == 3.0 && RESUME_PARKED_M == 20.4 && RESUME_PARKED_M < RESUME_METERS,
+              "departure run tolerates 3 m of jitter; only fixes inside the 20.4 m wander radius drop");
+        // Wander within 18 m of the anchor with misleading 3 m/s speeds, as in G39,
+        // then a real 6 m/s drive-off from the stop.
+        auto wander = [](double parkedLat, int cycles) {
+            for (int i = 1; i <= cycles; ++i) {
+                gLat = parkedLat + (i % 2 ? -9.0 : 0.0) / 111320.0;
+                run(3.0f, 6, true, false, 600, false, 3, 1, 2000);
+                gLat = parkedLat;
+                run(0, 4, true, false, 600, false, 3, 1, 2000);
+            }
+        };
+        for (int cycles : {12, 28}) {   // about 2 and 4.7 minutes of wander
+            resetWorld(); run(15, 60, true, false, 100);
+            const auto path = std::string(gTripPath);
+            const double meters = gTripMeters;
+            run(0, 1, true, false, 100);
+            const double parkedLat = gLat;
+            run(0, 2, true, false, 100);
+            const size_t written = trkpts(g_disk.files[path]).size();
+            const double before = serverMeters(g_disk.files[path]);
+            wander(parkedLat, cycles);
+            run(6, 5, true, false, 100);
+            const double heldWander = heldServerMeters();
+            CHECK(gState == COOLDOWN && heldWander > cycles * 10.0 && trkpts(g_disk.files[path]).size() == written,
+                  "the held run holds parked wander that the server would count");
+            run(6, 1, true, false, 100);
+            const auto pts = trkpts(g_disk.files[path]);
+            const double added = serverMeters(g_disk.files[path]) - before;
+            const double departure = haversineM(parkedLat, gLon, gLat, gLon);
+            CHECK(gState == ACTIVE && gTripPath == path && gTripMeters == meters &&
+                  pts.size() == written + 6 && countSpeed(pts, written, "3.00") == 0 &&
+                  countSpeed(pts, written, "6.00") == 6,
+                  "the resume writes only the six departure fixes, none of the parked wander");
+            CHECK(fabs(added - departure) < 0.5,
+                  "server distance for the stop equals the departure, with no parked wander");
+            printf("    wander held %.1f m (v1.15 wrote it), resume added %.1f m for a %.1f m departure\n",
+                   heldWander, added, departure);
+            endTrip();
+            if (cycles == 28) dump("G45_wander");
+        }
+
+        // Creeps with jittery stopped fixes (1.5 m back, under the slack) are all kept.
+        {
+            resetWorld(); run(15, 60, true, false, 100);
+            const auto path = std::string(gTripPath);
+            run(0, 1, true, false, 100);
+            const double anchorLat = gLat;
+            run(0, 5, true, false, 100);
+            const size_t written = trkpts(g_disk.files[path]).size();
+            const double before = serverMeters(g_disk.files[path]);
+            for (int c = 1; c <= 4; ++c) {
+                run(3.1f, 2, true, false, 800, false, 3, 1, 8000);
+                gLat -= 1.5 / 111320.0;
+                run(0, 1, true, false, 800, false, 3, 1, 8000);
+                gLat += 1.5 / 111320.0;
+                run(0, 11, true, false, 800, false, 3, 1, 8000);
+            }
+            run(3.1f, 2, true, false, 800, false, 3, 1, 8000);
+            const auto pts = trkpts(g_disk.files[path]);
+            const double added = serverMeters(g_disk.files[path]) - before;
+            CHECK(gState == ACTIVE && pts.size() == written + 18 && countSpeed(pts, written, "3.10") == 10 &&
+                  countSpeed(pts, written, "0.00") == 8 && haversineM(anchorLat, gLon, gLat, gLon) >= 30.0,
+                  "jittery stop-and-go creeps confirm and keep every creep and stop endpoint");
+            CHECK(added > 30.0 && added < 40.0,
+                  "server distance keeps the creeps (31 m plus the jitter steps)");
+            endTrip(); dump("G45_creeps");
+        }
+
+        // Wander, then a creep queue that reaches 30 m: the wander is dropped, the creeps kept.
+        {
+            resetWorld(); run(15, 60, true, false, 100);
+            const auto path = std::string(gTripPath);
+            run(0, 1, true, false, 100);
+            const double parkedLat = gLat;
+            run(0, 2, true, false, 100);
+            const size_t written = trkpts(g_disk.files[path]).size();
+            const double before = serverMeters(g_disk.files[path]);
+            wander(parkedLat, 10);
+            for (int c = 1; c <= 4; ++c) {
+                run(3.1f, 2, true, false, 800, false, 3, 1, 8000);
+                run(0, 12, true, false, 800, false, 3, 1, 8000);
+            }
+            run(3.1f, 2, true, false, 800, false, 3, 1, 8000);
+            const auto pts = trkpts(g_disk.files[path]);
+            const double added = serverMeters(g_disk.files[path]) - before;
+            CHECK(gState == ACTIVE && countSpeed(pts, written, "3.00") == 0 &&
+                  countSpeed(pts, written, "3.10") == 10 && countSpeed(pts, written, "0.00") == 8 &&
+                  pts.size() == written + 18 && fabs(added - haversineM(parkedLat, gLon, gLat, gLon)) < 0.5,
+                  "parked wander before a creep queue is dropped; all five creeps are written");
+            endTrip(); dump("G45_wander_creeps");
+        }
+
+        // Movement that left the 20.4 m wander radius keeps the whole run, as in v1.15;
+        // an out-and-back inside it is dropped like wander.
+        for (double outM : {21.0, 19.0}) {
+            resetWorld(); run(15, 60, true, false, 100);
+            const auto path = std::string(gTripPath);
+            run(0, 1, true, false, 100);
+            const double parkedLat = gLat;
+            run(0, 2, true, false, 100);
+            const size_t written = trkpts(g_disk.files[path]).size();
+            run(5, 2, true, false, 100);                         // 5 and 10 m
+            gLat = parkedLat + outM / 111320.0;
+            run(0, 1, true, false, 100);                         // a stopped fix outM out
+            gLat = parkedLat;
+            run(0, 3, true, false, 100);                         // back at the stop
+            run(6, 6, true, false, 100);                         // drive-off
+            const auto pts = trkpts(g_disk.files[path]);
+            // The four stopped fixes collapse to the first (outM out) and the last.
+            if (outM > RESUME_PARKED_M)
+                CHECK(gState == ACTIVE && pts.size() == written + 2 + 2 + 6 &&
+                      countSpeed(pts, written, "5.00") == 2 && countSpeed(pts, written, "0.00") == 2 &&
+                      countSpeed(pts, written, "6.00") == 6,
+                      "a held run that once left the wander radius is written whole");
+            else
+                CHECK(gState == ACTIVE && pts.size() == written + 6 && countSpeed(pts, written, "6.00") == 6,
+                      "an out-and-back that stayed inside the wander radius is dropped");
+            endTrip();
+        }
+
+        // A GPS gap among the dropped wander still breaks the track segment.
+        {
+            resetWorld(); run(15, 60, true, false, 100);
+            const auto path = std::string(gTripPath);
+            run(0, 1, true, false, 100);
+            const double parkedLat = gLat;
+            run(0, 2, true, false, 100);
+            wander(parkedLat, 2);
+            run(3.0f, 8, false);                                // 8 s without a fix
+            gLat = parkedLat;
+            wander(parkedLat, 2);
+            const std::string head = g_disk.files[path];
+            run(6, 6, true, false, 100);
+            const std::string& d = g_disk.files[path];
+            CHECK(gState == ACTIVE && head.find("</trkseg><trkseg>") == std::string::npos &&
+                  d.find("</trkseg><trkseg>") != std::string::npos &&
+                  countSpeed(trkpts(d), trkpts(head).size(), "3.00") == 0,
+                  "the departure run starts a new segment when dropped wander spanned a GPS gap");
+            endTrip(); dump("G45_gap");
+        }
+
+        // Parked-only stops are unchanged: nothing confirms or is written. Wander
+        // still moving at the deadline gets the grace and ends at its next stop.
+        {
+            resetWorld(); run(15, 60, true, false, 100);
+            const auto path = std::string(gTripPath);
+            run(0, 1, true, false, 100);
+            const auto coolT0 = gCoolT0;
+            const double parkedLat = gLat;
+            run(0, 5, true, false, 100);
+            const size_t written = trkpts(g_disk.files[path]).size();
+            const double before = serverMeters(g_disk.files[path]);
+            wander(parkedLat, 29);                              // 6-295 s
+            gLat = parkedLat - 9.0 / 111320.0;
+            run(3.0f, 6, true, false, 600, false, 3, 1, 2000);  // 296-301 s
+            CHECK(gState == COOLDOWN && gLastFixMonoMs - coolT0 == 301000 &&
+                  trkpts(g_disk.files[path]).size() == written,
+                  "parked wander moving at the deadline is held in the grace without confirming");
+            gLat = parkedLat;
+            run(0, 1, true, false, 600, false, 3, 1, 2000);
+            CHECK(gState == IDLE && gLastFixMonoMs - coolT0 == 302000 && gResumeCount == 0 &&
+                  trkpts(g_disk.files[path]).size() == written &&
+                  serverMeters(g_disk.files[path]) == before &&
+                  g_disk.files[path].find("</gpx>") != std::string::npos,
+                  "its next stopped fix ends the trip; no wander is written and no distance added");
+            wander(parkedLat, 10);
+            CHECK(gState == IDLE && tripFiles().size() == 1, "wander after the trip doesn't start another");
+        }
     }
 
     printf(g_fail ? "\n%d FAILED\n" : "\nALL PASS\n", g_fail);
