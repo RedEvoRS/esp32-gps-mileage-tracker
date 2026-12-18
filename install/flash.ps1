@@ -356,6 +356,7 @@ The standalone esptool version is pinned independently of the tracker release.
                 }
                 $backup = Join-Path $BackupDir ('supreme-flash-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '.bin')
                 $second = $backup + '.verify.bin'
+                Write-Host 'Backing up the board''s 8 MB flash twice. On Windows some reads print "No more data to read from the serial port"; the script retries those in smaller pieces. That''s expected.'
                 if ($DryRun) {
                     Invoke-FlashCommand ($common + @($readCommand, '0', '0x800000', $backup))
                     Invoke-FlashCommand ($common + @($readCommand, '0', '0x800000', $second))

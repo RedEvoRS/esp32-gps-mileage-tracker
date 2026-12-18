@@ -16,6 +16,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -660,6 +661,203 @@ class FirmwareBuilderTests(unittest.TestCase):
             with patch.dict(os.environ, TRACKER_FRESH_SD=fresh, TRACKER_NEW_BOARD=new):
                 builder.enrollment(self.root, True)
             self.assertEqual(builder.read_json(self.root / "plan.json")["kind"], expected)
+
+    def test_yes_interactive_accepts_short_forms_and_reasks_invalid(self):
+        for answer in ("y", "Y", "yes", "YES", "Yes", "  y  ", "\tYes "):
+            with self.subTest(yes_answer=answer):
+                output = io.StringIO()
+                with redirect_stdout(output), patch.object(builder, "ask", return_value=answer) as ask:
+                    self.assertTrue(builder.yes("Continue?", False, "TRACKER_TEST_YES"))
+                self.assertEqual(ask.call_count, 1)
+                self.assertEqual(output.getvalue(), "")
+        for answer in ("n", "N", "no", "NO", "No", "  n  ", "", "   "):
+            with self.subTest(no_answer=answer):
+                output = io.StringIO()
+                with redirect_stdout(output), patch.object(builder, "ask", return_value=answer) as ask:
+                    self.assertFalse(builder.yes("Continue?", False, "TRACKER_TEST_YES"))
+                self.assertEqual(ask.call_count, 1)
+                self.assertEqual(output.getvalue(), "")
+        for answers, expected in ((["maybe", "1", "yeah", "y"], True),
+                                  (["nope", "n"], False),
+                                  (["invalid-token", ""], False)):
+            with self.subTest(answers=answers):
+                output = io.StringIO()
+                with redirect_stdout(output), patch.object(builder, "ask", side_effect=answers) as ask:
+                    self.assertEqual(builder.yes("Continue?", False, "TRACKER_TEST_YES"), expected)
+                self.assertEqual(ask.call_count, len(answers))
+                text = output.getvalue()
+                self.assertEqual(text.lower().count("please answer yes or no"), len(answers) - 1)
+                for bad in answers[:-1]:
+                    self.assertNotIn(bad, text)
+        with redirect_stdout(io.StringIO()), \
+                patch.object(builder, "ask", side_effect=["maybe", ValueError("Terminal input ended")]), \
+                self.assertRaisesRegex(ValueError, "Terminal input ended"):
+            builder.yes("Continue?", False, "TRACKER_TEST_YES")
+
+    def test_yes_noninteractive_unchanged_and_interactive_enrollment_accepts_y(self):
+        for value, expected in (("yes", True), ("YES", True), ("y", False), ("Y", False),
+                                ("no", False), ("", False)):
+            with self.subTest(env_value=value), \
+                    patch.dict(os.environ, {"TRACKER_TEST_YES": value}, clear=True), \
+                    patch.object(builder, "ask") as ask:
+                self.assertEqual(builder.yes("Continue?", True, "TRACKER_TEST_YES"), expected)
+                self.assertEqual(ask.call_count, 0)
+        builder.write_json(self.root / "plan.json", {"device_id": "test-01"})
+        builder.private_write(self.root / "normal.h", builder.secrets_header(self.settings))
+        builder.write_json(self.root / "high-water.json", {"exists": False, "high_water": 0})
+        with redirect_stdout(io.StringIO()), patch.object(builder, "ask", side_effect=["y", "Y"]):
+            builder.enrollment(self.root, False)
+        self.assertEqual(builder.read_json(self.root / "plan.json")["kind"], "enroll")
+
+    def _compile_fixture(self, name, kind):
+        base = self.root / name
+        private, source, result = base / "private", base / "source", base / "result"
+        sketch = source / "firmware/04_trip_logger"
+        sketch.mkdir(parents=True)
+        (source / "firmware/VERSION").write_text("v1.00\n", encoding="utf-8")
+        (sketch / "partitions.csv").write_text("factory,app,factory,0x10000,1536K,\n", encoding="utf-8")
+        private.mkdir(parents=True)
+        result.mkdir(parents=True)
+        builder.write_json(private / "plan.json", {"device_id": "test-01", "kind": kind})
+        builder.private_write(private / "normal.h", builder.secrets_header(self.settings))
+        if kind == "enroll":
+            builder.private_write(private / "enroll.h", builder.secrets_header(self.settings, True, 0))
+        pins = base / "pins.env"
+        pins.write_text("FQBN=esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,FlashSize=8M,PSRAM=enabled\n",
+                        encoding="utf-8")
+        return private, source, result, pins
+
+    class _LockedOutput(io.StringIO):
+        def __init__(self):
+            super().__init__()
+            self.lock = threading.Lock()
+            self.working = threading.Event()
+
+        def write(self, text):
+            with self.lock:
+                written = super().write(text)
+                if "Working..." in text:
+                    self.working.set()
+                return written
+
+        def getvalue(self):
+            with self.lock:
+                return super().getvalue()
+
+    def test_compile_images_progress_lines_and_hidden_output(self):
+        commit = "0123456789" * 4
+        version = "v1.00+" + commit[:10]
+        secret = "FAKE_SECRET_TOKEN_NEVER_PRINT"
+
+        for kind, expected_headers in (
+            ("enroll", [
+                "Compiling firmware 1 of 2 (enrollment build); this takes a few minutes...",
+                "Compiling firmware 2 of 2 (cleanup build); this takes a few minutes...",
+            ]),
+            ("normal", [
+                "Compiling firmware 1 of 1 (normal build); this takes a few minutes...",
+            ]),
+        ):
+            with self.subTest(kind=kind):
+                private, source, result, pins = self._compile_fixture("compile-" + kind, kind)
+                output = self._LockedOutput()
+
+                def fake_run(args, output=output, **kwargs):
+                    if args[:2] == ["git", "config"]:
+                        return subprocess.CompletedProcess(args, 0, b"")
+                    if args[:2] == ["git", "rev-parse"]:
+                        return subprocess.CompletedProcess(args, 0, commit + "\n")
+                    if args[:2] == ["python3", "tools/stamp_firmware_version.py"]:
+                        return subprocess.CompletedProcess(args, 0, (version + "\n").encode("utf-8"))
+                    if args[0] == "arduino-cli":
+                        output.working.clear()
+                        self.assertTrue(output.working.wait(timeout=2.0), "expected progress heartbeat")
+                        if "--show-properties=expanded" in args:
+                            text = f"build.project_name=04_trip_logger.ino\nbuild.mcu=esp32s3\nleaked={secret}\n"
+                            return subprocess.CompletedProcess(args, 0, text.encode("utf-8"))
+                        build = Path(args[args.index("--build-path") + 1])
+                        exported = Path(args[args.index("--output-dir") + 1])
+                        build.mkdir(parents=True, exist_ok=True)
+                        exported.mkdir(parents=True, exist_ok=True)
+                        mapping = [("0x0", "04_trip_logger.ino.bootloader.bin"),
+                                   ("0x8000", "04_trip_logger.ino.partitions.bin"),
+                                   ("0xe000", "boot_app0.bin"),
+                                   ("0x10000", "04_trip_logger.ino.bin")]
+                        (build / "flash_args").write_text(
+                            "--flash-mode dio --flash-freq 80m --flash-size 8MB\n"
+                            + "\n".join(" ".join(item) for item in mapping), encoding="utf-8")
+                        for _, filename in mapping:
+                            target = build / filename if filename == "boot_app0.bin" else exported / filename
+                            target.write_bytes(b"fake image " + version.encode("ascii"))
+                        log = (f"compiler note: {secret}\n"
+                               "Sketch uses 100000 bytes (6%) of program storage space.\n"
+                               "Global variables use 20000 bytes (6%) of dynamic memory.\n")
+                        return subprocess.CompletedProcess(args, 0, log.encode("utf-8"))
+                    raise AssertionError(args)
+
+                with patch.dict(os.environ), redirect_stdout(output), \
+                        patch.object(builder.subprocess, "run", side_effect=fake_run):
+                    builder.compile_images(private=private, source=source, result=result,
+                                           pins_path=pins, progress_interval=0.01)
+
+                text = output.getvalue()
+                working_after = text.count("Working...")
+                time.sleep(0.05)
+                self.assertEqual(output.getvalue().count("Working..."), working_after)
+                self.assertNotIn(secret, text)
+                self.assertRegex(text, r"Working\.\.\. \d+ s")
+                self.assertGreaterEqual(working_after, len(expected_headers) * 2)
+                positions = [text.index(header) for header in expected_headers]
+                self.assertEqual(positions, sorted(positions))
+                if kind == "normal":
+                    self.assertNotIn("2 of 2", text)
+                    self.assertNotIn("cleanup build", text)
+                self.assertTrue((result / "current/manifest.json").is_file())
+                self.assertEqual((result / "cleanup/manifest.json").is_file(), kind == "enroll")
+
+    def test_compile_images_failure_stops_progress_and_withholds_secret(self):
+        commit = "0123456789" * 4
+        version = "v1.00+" + commit[:10]
+        secret = "FAKE_WIFI_PASSWORD_NEVER_PRINT"
+
+        for fail_on in ("props", "compile"):
+            with self.subTest(fail_on=fail_on):
+                private, source, result, pins = self._compile_fixture("fail-" + fail_on, "normal")
+                output = self._LockedOutput()
+
+                def fake_run(args, fail_on=fail_on, output=output, **kwargs):
+                    if args[:2] == ["git", "config"]:
+                        return subprocess.CompletedProcess(args, 0, b"")
+                    if args[:2] == ["git", "rev-parse"]:
+                        return subprocess.CompletedProcess(args, 0, commit + "\n")
+                    if args[:2] == ["python3", "tools/stamp_firmware_version.py"]:
+                        return subprocess.CompletedProcess(args, 0, (version + "\n").encode("utf-8"))
+                    if args[0] == "arduino-cli":
+                        is_props = "--show-properties=expanded" in args
+                        if (fail_on == "props" and is_props) or (fail_on == "compile" and not is_props):
+                            output.working.clear()
+                            self.assertTrue(output.working.wait(timeout=2.0), "expected progress heartbeat")
+                            return subprocess.CompletedProcess(args, 1, f"fatal error: {secret}\n".encode("utf-8"))
+                        return subprocess.CompletedProcess(
+                            args, 0, b"build.project_name=04_trip_logger.ino\nbuild.mcu=esp32s3\n")
+                    raise AssertionError(args)
+
+                with patch.dict(os.environ), redirect_stdout(output), \
+                        patch.object(builder.subprocess, "run", side_effect=fake_run), \
+                        self.assertRaises(ValueError) as caught:
+                    builder.compile_images(private=private, source=source, result=result,
+                                           pins_path=pins, progress_interval=0.01)
+
+                message = str(caught.exception)
+                self.assertIn("output withheld", message)
+                self.assertNotIn(secret, message)
+                text = output.getvalue()
+                self.assertIn("Compiling firmware 1 of 1 (normal build); this takes a few minutes...", text)
+                self.assertRegex(text, r"Working\.\.\. \d+ s")
+                self.assertNotIn(secret, text)
+                working_after = text.count("Working...")
+                time.sleep(0.05)
+                self.assertEqual(output.getvalue().count("Working..."), working_after)
 
     def test_partition_limit_uses_smallest_app_slot(self):
         path = self.root / "partitions.csv"

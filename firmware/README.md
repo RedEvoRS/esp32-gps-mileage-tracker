@@ -364,11 +364,16 @@ board.
 - **While one of this project's sketches is running**, Upload switches the
   board into download mode by itself. No buttons needed.
 - **Under the factory firmware** that automatic reset didn't work, so enter
-  download mode by hand. With an 18650 fitted: hold POWER for about 6 s
+  download mode by hand. Make sure you hold **BOOT** (the single button on
+  its own further right along the bottom edge, not **POWER**; see
+  [Buttons](#buttons)). With an 18650 fitted: hold POWER for about 6 s
   until the board is off, hold BOOT, press POWER for about 1 s, keep
-  holding BOOT for 2–3 s more, then release. The screen stays dark.
+  holding BOOT for 2–3 s more, then release.
   Without a battery: unplug USB, hold BOOT, plug USB back in, and release
-  BOOT after 2–3 s.
+  BOOT after 2–3 s. In download mode the screen stays dark. If the factory
+  (Meshtastic) screen appears, the board started normally (often because
+  POWER was pressed instead of BOOT): power off or unplug USB and try again,
+  holding BOOT the whole time the board powers on.
 - **After uploading from download mode entered by hand,** the board can
   restart straight back into download mode. The serial log then shows
   `boot:0x0 (DOWNLOAD(USB/UART0))` and `waiting for download`. Press RESET

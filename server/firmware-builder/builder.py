@@ -5,7 +5,7 @@ the compiler may repeat a source line containing credentials.
 """
 
 import csv
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import io
 import ipaddress
@@ -19,12 +19,15 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 
 DEVICE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}", re.ASCII)
 BSSID = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", re.ASCII)
 RECOVERY = ("See DIAGNOSTICS.md#snapshot-revision-enrollment-and-recovery. "
             "A reused card needs its SD lower bound; a used board needs a higher enrollment ID.")
+PROGRESS_INTERVAL = 15.0
 
 
 def private_write(path, content):
@@ -152,7 +155,13 @@ def ask(prompt, default="", secret=False):
 def yes(prompt, noninteractive, variable):
     if noninteractive:
         return os.environ.get(variable, "").lower() == "yes"
-    return ask(prompt + " (yes/no)", "no").lower() == "yes"
+    while True:
+        answer = ask(prompt + " (yes/no)", "no").strip().lower()
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("", "n", "no"):
+            return False
+        print("Please answer yes or no (y/n).", flush=True)
 
 
 def configure(install, private, noninteractive):
@@ -322,12 +331,45 @@ def source_commit(root):
     return commit
 
 
-def compile_images():
-    plan = read_json("/private/plan.json")
-    pins = dict(line.split("=", 1) for line in Path("/opt/builder/pins.env").read_text().splitlines() if line and not line.startswith("#"))
+@contextmanager
+def progress_heartbeat(interval=PROGRESS_INTERVAL):
+    stop = threading.Event()
+    start = time.monotonic()
+
+    def beat():
+        tick = 1
+        while True:
+            wait = (start + tick * interval) - time.monotonic()
+            if wait > 0:
+                if stop.wait(wait):
+                    break
+                continue
+            if stop.is_set():
+                break
+            now = time.monotonic()
+            print(f"Working... {max(1, round(now - start))} s", flush=True)
+            tick = max(tick + 1, int((now - start) // interval) + 1)
+
+    thread = None
+    if interval and interval > 0:
+        thread = threading.Thread(target=beat, daemon=True)
+        thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        if thread is not None:
+            thread.join()
+
+
+def compile_images(private="/private", source="/source", result="/result",
+                   pins_path="/opt/builder/pins.env", progress_interval=PROGRESS_INTERVAL):
+    private, source, result = Path(private), Path(source), Path(result)
+    plan = read_json(private / "plan.json")
+    pins = dict(line.split("=", 1) for line in Path(pins_path).read_text().splitlines() if line and not line.startswith("#"))
     with tempfile.TemporaryDirectory(prefix="firmware-") as temporary:
         root = Path(temporary) / "source"
-        shutil.copytree("/source", root)
+        shutil.copytree(source, root)
         os.environ["HOME"] = temporary
         # BuildKit's download-cache mount is absent at runtime. CLI initializes
         # a downloads directory even for an offline compile; keep it ephemeral.
@@ -345,20 +387,24 @@ def compile_images():
         sketch = root / "firmware/04_trip_logger"
         limit = partition_limit(sketch / "partitions.csv")
         variants = [("current", plan["kind"])] + ([("cleanup", "normal")] if plan["kind"] == "enroll" else [])
-        for folder, kind in variants:
-            shutil.copyfile(f"/private/{kind}.h", sketch / "secrets.h")
+        total = len(variants)
+        for index, (folder, kind) in enumerate(variants, 1):
+            label = "enrollment build" if kind == "enroll" else ("cleanup build" if folder == "cleanup" else "normal build")
+            print(f"Compiling firmware {index} of {total} ({label}); this takes a few minutes...", flush=True)
+            shutil.copyfile(private / f"{kind}.h", sketch / "secrets.h")
             build, exported = Path(temporary) / folder, Path(temporary) / (folder + "-export")
             args = ["arduino-cli", "compile", "--fqbn", pins["FQBN"], "--warnings", "default", "--jobs", "2",
                     "--build-property", f"upload.maximum_size={limit}", "--build-property",
                     "compiler.cpp.extra_flags=-DFIRMWARE_VERSION_REQUIRE_STAMP",
                     "--build-path", str(build), "--output-dir", str(exported), str(sketch)]
-            props_text = run_private(args + ["--show-properties=expanded"])
-            properties = dict(line.split("=", 1) for line in props_text.splitlines() if "=" in line)
-            log = run_private(args)
+            with progress_heartbeat(progress_interval):
+                props_text = run_private(args + ["--show-properties=expanded"])
+                properties = dict(line.split("=", 1) for line in props_text.splitlines() if "=" in line)
+                log = run_private(args)
             for line in log.splitlines():
                 if line.startswith(("Sketch uses ", "Global variables use ")):
                     print(line, flush=True)
-            write_manifest(Path("/result") / folder, build, exported, properties, plan, version, commit, pins["FQBN"], kind)
+            write_manifest(result / folder, build, exported, properties, plan, version, commit, pins["FQBN"], kind)
             print(f"Built {version}: {folder} ({kind})", flush=True)
 
 

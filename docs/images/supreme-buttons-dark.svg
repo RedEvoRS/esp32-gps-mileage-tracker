@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-labelledby="t d">
+  <title id="t">T-Beam Supreme buttons</title>
+  <desc id="d">Simplified drawing of the T-Beam Supreme seen from the front, screen on the left and USB-C port on the right. Three buttons sit along the bottom edge: RESET and POWER as a close pair near the middle, and BOOT on its own further right. BOOT is the one to hold for download mode; POWER is not.</desc>
+  <style>
+    .bg { fill: #0d1117; stroke: #30363d; }
+    .board { fill: #2f6f4f; stroke: #1f4a35; }
+    .screen { fill: #11161c; stroke: #3a4450; }
+    .usb { fill: #9aa3ad; stroke: #5b636c; }
+    .btn { fill: #d8dde3; stroke: #5b636c; }
+    .boot { fill: #f2b705; stroke: #8a6800; }
+    .label { font: 600 16px system-ui, -apple-system, "Segoe UI", sans-serif; fill: #e6edf3; }
+    .note { font: 400 13px system-ui, -apple-system, "Segoe UI", sans-serif; fill: #8d96a0; }
+    .hint { font: 700 14px system-ui, -apple-system, "Segoe UI", sans-serif; fill: #f2b705; }
+    .onboard { font: 400 13px system-ui, -apple-system, "Segoe UI", sans-serif; fill: #c9d1d9; }
+    .line { stroke: #8d96a0; stroke-width: 1.5; fill: none; }
+    .bootline { stroke: #f2b705; stroke-width: 2; fill: none; }
+  </style>
+  <rect class="bg" x="0.5" y="0.5" width="639" height="299" rx="10"/>
+
+  <!-- Board, seen from the front -->
+  <rect class="board" x="60" y="40" width="500" height="150" rx="12" stroke-width="2"/>
+  <rect class="screen" x="90" y="70" width="150" height="80" rx="4" stroke-width="2"/>
+  <text class="onboard" x="165" y="115" text-anchor="middle">screen</text>
+
+  <!-- USB-C on the right edge -->
+  <rect class="usb" x="548" y="98" width="26" height="34" rx="6" stroke-width="2"/>
+  <text class="note" x="590" y="88" text-anchor="middle">USB-C</text>
+
+  <!-- Buttons on the bottom edge -->
+  <rect class="btn" x="282" y="184" width="30" height="16" rx="3" stroke-width="2"/>
+  <rect class="btn" x="326" y="184" width="30" height="16" rx="3" stroke-width="2"/>
+  <rect class="boot" x="456" y="184" width="30" height="16" rx="3" stroke-width="2"/>
+
+  <!-- Labels -->
+  <path class="line" d="M297 202 V226"/>
+  <text class="label" x="297" y="244" text-anchor="middle">RESET</text>
+
+  <path class="line" d="M341 202 V256"/>
+  <text class="label" x="341" y="274" text-anchor="middle">POWER</text>
+  <text class="note" x="341" y="290" text-anchor="middle">not this one</text>
+
+  <path class="bootline" d="M471 202 V226"/>
+  <text class="label" x="471" y="244" text-anchor="middle">BOOT</text>
+  <text class="hint" x="471" y="262" text-anchor="middle">hold this one</text>
+  <text class="note" x="471" y="278" text-anchor="middle">for download mode</text>
+
+  <text class="note" x="60" y="26">Front view: screen on the left, USB-C on the right. Not to scale.</text>
+</svg>

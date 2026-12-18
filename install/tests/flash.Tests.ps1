@@ -299,6 +299,7 @@ $global:LASTEXITCODE = 0
                     Assert-Equal ($commands[-2] -match 'erase-flash') $true
                     Assert-Equal ($commands[-3] -match 'read-flash') $true
                     Assert-Equal ($commands[-3] -match 'supreme-flash-') $true
+                    Assert-Equal ($transcript.Contains('Backing up the board''s 8 MB flash twice. On Windows some reads print "No more data to read from the serial port"; the script retries those in smaller pieces. That''s expected.')) $true
                     Assert-Equal ($transcript.Contains('an intentional full re-provision')) $true
                     Assert-Equal ($transcript.Contains('Never for a routine update')) $true
                     Assert-Equal ($transcript.Contains('wrong for a tracker already running this project')) $false
@@ -306,6 +307,8 @@ $global:LASTEXITCODE = 0
                     Assert-Equal ($transcript.Contains('small 2.375 MiB store')) $false
                     Assert-Equal ($transcript.Contains('LittleFS partition is fully erased; provisioning trip storage.')) $true
                     Assert-Equal ($transcript.Contains('Setup complete. Logging trips.')) $true
+                } else {
+                    Assert-Equal ($transcript.Contains('No more data to read from the serial port')) $false
                 }
                 Assert-Equal (@(Get-ChildItem $folder -Directory -Filter 'tracker-flash-*').Count) 0
             }
@@ -430,6 +433,7 @@ if (('erase-flash' -in $toolArgs -or 'erase_flash' -in $toolArgs) -and $env:FLAS
                     Assert-Equal ($run.Commands[-2].Arguments -contains ('erase' + $suffix)) $true
                     Assert-Equal ($run.Commands[-1].Arguments -contains ('write' + $suffix)) $true
                     Assert-Equal (@($run.Commands | Where-Object { $_.Arguments -contains ('read' + $suffix) }).Count) $scenario.Reads
+                    Assert-Equal ($run.Transcript.Contains('Backing up the board''s 8 MB flash twice. On Windows some reads print "No more data to read from the serial port"; the script retries those in smaller pieces. That''s expected.')) ($scenario.Reads -gt 0)
                     Assert-Equal (@($run.Commands[-1].Arguments | Where-Object { $_ -match '\.bin$' }).Count) 4
                     Assert-Equal (@($run.Commands | Where-Object { 'default-reset' -in $_.Arguments -or 'default_reset' -in $_.Arguments }).Count) 0
                 }
@@ -503,6 +507,7 @@ if (('erase-flash' -in $toolArgs -or 'erase_flash' -in $toolArgs) -and $env:FLAS
             $previous = -1
             foreach ($marker in @('Firmware bundle to install: v1.10+abcdef1234',
                 'old smaller store (2.375 MiB', 'First install (new board, or full re-provision;',
+                'Backing up the board''s 8 MB flash twice. On Windows some reads print "No more data to read from the serial port"; the script retries those in smaller pieces. That''s expected.',
                 'After the erase, the board will have the small 2.375 MiB store', 'Type ERASE to erase the whole internal flash')) {
                 $index = $run.Transcript.IndexOf($marker)
                 Assert-Equal ($index -gt $previous) $true
