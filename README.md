@@ -388,18 +388,25 @@ updates and cleanup. With a supported layout, the interactive script asks:
 **First install (new board):** answer **yes** (type `y`), then:
 
 1. When asked, put the board in download mode: hold **BOOT**, plug in USB
-   (or tap **RESET**), wait 2–3 seconds, then release BOOT. Hold the board
-   (or its case) with the screen on the left and the USB-C port on the right:
-   the three buttons sit along the bottom edge, and **BOOT** is the single
-   button on its own further right — not the **POWER** button in the close
-   pair near the middle (see [Buttons](firmware/README.md#buttons)). In
-   download mode the screen stays dark. If the factory (Meshtastic) screen
-   appears, the board started normally (often because **POWER** was pressed
-   instead of **BOOT**): unplug USB and try again, holding **BOOT** the whole
-   time the cable goes in (with a battery fitted, see
-   [Download mode](firmware/README.md#download-mode)). Windows plays its
-   device-connected sound when the board connects; if you hear no sound or no
-   port appears, try another USB-C cable (some only charge).
+   (or tap **RESET**), wait 2–3 seconds, then release BOOT.
+
+   <picture>
+     <source media="(prefers-color-scheme: dark)" srcset="docs/images/supreme-buttons-dark.svg">
+     <img src="docs/images/supreme-buttons-light.svg" width="480" alt="The board seen from the front, screen on the left and USB-C port on the right. Three buttons sit along the bottom edge: RESET and POWER as a close pair near the middle, and BOOT on its own further right. BOOT is the one to hold for download mode; POWER is not.">
+   </picture>
+
+   - **Find BOOT:** with the screen on the left and the USB-C port on the
+     right, it's the button on its own along the bottom edge, further right
+     than the close pair. The **POWER** button in that pair is not the one
+     (see [Buttons](firmware/README.md#buttons)).
+   - **How to tell it worked:** in download mode the screen stays dark. If
+     the factory (Meshtastic) screen appears, the board started normally,
+     often because POWER was pressed instead of BOOT. Unplug USB and try
+     again, holding BOOT the whole time the cable goes in. With a battery
+     fitted, see [Download mode](firmware/README.md#download-mode).
+   - **No port?** Windows plays its device-connected sound when the board
+     connects. If there's no sound or no port appears, try another USB-C
+     cable: some only charge.
 2. Select the port (`COMx` on Windows; it can change in download mode).
 3. The script backs up the full 8 MB internal flash, reading it twice to
    check the copies match. On Windows, some reads may print a fatal error
