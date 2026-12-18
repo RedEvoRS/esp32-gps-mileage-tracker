@@ -41,7 +41,7 @@ contact services outside it:
 
 ## Where it's at
 
-**Current versions:** firmware **v1.16** · server **v1.34**
+**Current versions:** firmware **v1.16** · server **v1.35**
 
 The tracker and server have been in daily use since **v1.00**. The firmware side is mostly completed and most of the work now is going into the server side of things. Later fixes
 are listed on the
@@ -317,6 +317,12 @@ two yeses build the one-time enrollment and cleanup firmware. Reusing a board,
 card or device name? See
 [enrollment recovery](DIAGNOSTICS.md#snapshot-revision-enrollment-and-recovery).
 
+After the last question, compiling takes a few minutes (two builds for a
+first enrollment). Compiler output stays hidden because it can include your
+credentials, so the terminal only prints which build is running and a
+`Working...` progress line every 15 seconds until it finishes; don't cancel
+it.
+
 **Keep `firmware-out/` private:** its owner-only directories/files (0700/0600)
 contain firmware with your WiFi password and upload token built in. Do not
 share or commit them. The settings are compiled in; changing WiFi, token or
@@ -382,12 +388,26 @@ updates and cleanup. With a supported layout, the interactive script asks:
 **First install (new board):** answer **yes** (type `y`), then:
 
 1. When asked, put the board in download mode: hold **BOOT**, plug in USB
-   (or tap **RESET**), wait 2–3 seconds, then release BOOT.
+   (or tap **RESET**), wait 2–3 seconds, then release BOOT. Hold the board
+   (or its case) with the screen on the left and the USB-C port on the right:
+   the three buttons sit along the bottom edge, and **BOOT** is the single
+   button on its own further right — not the **POWER** button in the close
+   pair near the middle (see [Buttons](firmware/README.md#buttons)). In
+   download mode the screen stays dark. If the factory (Meshtastic) screen
+   appears, the board started normally (often because **POWER** was pressed
+   instead of **BOOT**): unplug USB and try again, holding **BOOT** the whole
+   time the cable goes in (with a battery fitted, see
+   [Download mode](firmware/README.md#download-mode)). Windows plays its
+   device-connected sound when the board connects; if you hear no sound or no
+   port appears, try another USB-C cable (some only charge).
 2. Select the port (`COMx` on Windows; it can change in download mode).
 3. The script backs up the full 8 MB internal flash, reading it twice to
-   check the copies match. Keep this backup private and outside the repo
-   because it may contain factory device keys, WiFi credentials or your
-   upload token.
+   check the copies match. On Windows, some reads may print a fatal error
+   saying `No more data to read from the serial port`; the script retries
+   those in smaller pieces, which is expected (see
+   [Windows read quirk](firmware/README.md#back-up-the-factory-flash-first)).
+   Keep this backup private and outside the repo because it may contain
+   factory device keys, WiFi credentials or your upload token.
 4. Type **`ERASE`** to confirm. This wipes all internal flash, including
    settings, the trip counter and any trips stored there, then writes the
    firmware. The SD card is not touched.
