@@ -381,7 +381,8 @@ its commit, in the 5x8 font on up to two lines; `Debug OFF` has no version.
     enough to drive it. From a standstill to a standstill, at a hard 4 m/s² both
     ways, a car covers at most `t*t` metres in `t` seconds. Noise that drifts, or
     jumps from one fix to the next, leaves no such gap. The gap must show in both
-    GPS time and the board's own clock, because GPS time can step. A moving fix
+    GPS time and the board's own clock, because GPS time can step, even backwards.
+    A moving fix
     with HDOP above 5 doesn't hide a leg, because the server skips it. The first
     fix after a complete outage is one: RMC comes before GGA, so it still carries
     the outage's HDOP.
@@ -389,24 +390,28 @@ its commit, in the 5x8 font on up to two lines; `Debug OFF` has no version.
     stop, confirm it. A trusted fix closer than that cancels it, so a stray fix
     or slow drift that returns to the real parking place isn't an arrival. Driving on
     confirms it too, if at least one such fix was seen at the new stop and the
-    trip then resumes as usual.
+    trip then resumes as usual. Until the leg is settled, stops counted before it
+    can't confirm the held run under the #922 rule, because writing the run would
+    forget the leg.
   - One point gets `<type>arrived</type>`, a standard GPX 1.0 element. That is the
     fifth fix, or the first one after the leg if fixes were being held. If the car
     drives on from a new stop that is already in the file, the last fix there is
     written again with the mark. Marking the drive-off instead would lose miles
-    when the car turns back. The server joins the marked point to the last point
+    when the car turns back. The mark goes on a fix the server can join a leg to,
+    with a time and an HDOP of 5 or less, if there is one. The server joins the marked point to the last point
     it counted with a straight line, unless the step from the previous point
     already counts for more, so a mark never lowers the miles. Cooldown
     then carries on from the new stop with a fresh five minutes, as after #922.
-    The tracker adds the same line to its own miles.
+    The tracker adds the line to its own miles too, though the two can differ by
+    up to about 20 m if it dropped parked wander.
   - Stopped fixes at the new stop are still written as they arrive, so a trip
     that closes before the fifth keeps its last position, just not the distance.
   - Two missed legs in a row can come out short if the stop between them got fewer
     than five accurate fixes. They count as one straight line, or only the first
     counts if fixes were being held at that stop.
   - A size split waits until the leg is confirmed or cooldown ends, because the
-    next piece wouldn't have the stop the leg began at. That can put a piece a few
-    kB over 8 MiB.
+    next piece wouldn't have the stop the leg began at. That can put a piece tens
+    of kB over 8 MiB, far below the server's 16 MiB limit.
   - Servers before v1.36 ignore the mark and count as they did. Updating the server
     doesn't recalculate summaries already written, so update it before the tracker.
 - **FINALIZING:** `endTrip()` runs in the same FSM pass that requests it,
@@ -637,7 +642,7 @@ install with a full erase. See the [firmware guide](README.md#using-the-larger-i
 for internal-trip backup, card-based enrollment restoration and recovery.
 
 `tripShouldSplit()` reserves pending points, another point and closing
-tags to keep each finished piece below 8 MiB, or a few kB over if it is waiting
+tags to keep each finished piece below 8 MiB, or tens of kB over if it is waiting
 for a leg GPS missed (see COOLDOWN above). `tripFsmOnFix()` closes the
 old piece and starts the next without re-arming, sharing the boundary fix
 and preserving any cooldown deadline, provided the same store can still record.

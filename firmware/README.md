@@ -483,7 +483,7 @@ a card. Stage 4 has since recorded two real drives on the card.
 - **Power cuts:** FAT copes with a sudden power loss worse than LittleFS
   does. The 18650 is what lets the logger close its files and unmount the
   card cleanly after the car's USB power goes away, so keep it fitted.
-- **Very long trips:** firmware splits a trip into pieces below 8 MiB,
+- **Very long trips:** firmware splits a trip into pieces of about 8 MiB,
   half the server's 16 MiB upload limit. Recording continues immediately
   with the boundary fix shared by both pieces, and each is queued for a separate upload.
   A very long drive can therefore show up as more than one trip. In the

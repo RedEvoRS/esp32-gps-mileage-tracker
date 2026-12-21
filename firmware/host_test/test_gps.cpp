@@ -200,7 +200,7 @@ static std::string field(const std::string& pt, const char* tag) {
 // count a step when either end is moving (> 2 mph), and join a point marked
 // <type>arrived</type> to the last counted one. Tests never make jumps
 // over 60 m/s, so that check is left out; <trkseg> joins count the same way.
-struct ServerPt { double lat, lon; float speed, hdop; bool arrived = false; };
+struct ServerPt { double lat, lon; float speed, hdop; bool arrived = false, timed = true; };
 static ServerPt serverPt(const std::string& pt) {
     auto attr = [&](const char* name) {
         const std::string key = std::string(name) + "=\"";
@@ -208,7 +208,7 @@ static ServerPt serverPt(const std::string& pt) {
         return atof(pt.substr(a, pt.find('"', a) - a).c_str());
     };
     return {attr("lat"), attr("lon"), float(atof(field(pt, "speed").c_str())),
-            float(atof(field(pt, "hdop").c_str())), field(pt, "type") == "arrived"};
+            float(atof(field(pt, "hdop").c_str())), field(pt, "type") == "arrived", !field(pt, "time").empty()};
 }
 static double serverStep(const ServerPt& a, const ServerPt& b) {
     if (a.speed <= END_MPS && b.speed <= END_MPS) return 0;
@@ -223,7 +223,7 @@ static double serverMeters(const std::string& gpx) {
         arrived = arrived || p.arrived;
         if (p.hdop > RESUME_COMPACT_MAX_HDOP) continue;
         double step = have ? serverStep(last, p) : 0;
-        if (have && arrived) step = std::max(step, haversineM(counted.lat, counted.lon, p.lat, p.lon));
+        if (have && arrived && p.timed) step = std::max(step, haversineM(counted.lat, counted.lon, p.lat, p.lon));
         meters += step;
         if (!have || step > 0) counted = p;
         last = p; have = true; arrived = false;
@@ -2374,14 +2374,15 @@ int main(int argc, char** argv) {
                   serverMeters(g_disk.files[path]) == before, j.what);
         }
         // A receiver clock that steps back, or forward, isn't time to drive in.
-        for (int stepMs : {-1000, 31000}) {
+        struct Step { int utcMs, monoMs; };
+        for (const Step& step : {Step{-1000, 1000}, Step{31000, 1000}, Step{-1000, 7000}, Step{1000, 7000}}) {
             const auto path = seenStop(30);
             const double before = serverMeters(g_disk.files[path]);
             for (int i = 0; i < 6; ++i) {
                 Fix fx = gLastFix;
                 if (i == 0) fx.lat += 40.0 / 111320.0;
-                fx.utcMs += i ? 1000 : stepMs;
-                fx.monoMs += 1000; g_millis = fx.monoMs;
+                fx.utcMs += i ? 1000 : step.utcMs;
+                fx.monoMs += i ? 1000 : step.monoMs; g_millis = fx.monoMs;
                 fx.newSegment = fixGapMs(gLastFix, fx) > SEG_GAP_MS;
                 tripFsmOnFix(fx);
             }
@@ -2451,6 +2452,88 @@ int main(int argc, char** argv) {
                   gLastFixMonoMs - coolT0 == (cap ? 320000u : 310000u),
                   cap ? "a fifth at the 320 s cap is too late" : "a fix 11 s after the last one is too late");
         }
+        // The same with fixes being held: GPS goes silent for 23 s after the first parked fix.
+        {
+            const auto path = seenStop(270);
+            const double before = serverMeters(g_disk.files[path]);
+            run(3.0f, 1, true, false, 600); run(0, 1, true, false, 600);
+            unseen(15, 20); run(0, 1, true, false, 100);
+            CHECK(gState == COOLDOWN && gResumeCount > 0 && gLegStops == 1, "one parked fix, with others held");
+            run(0, 22, false); run(0, 1, true, false, 100);
+            CHECK(closed(path) && marks(path) == 0 && serverMeters(g_disk.files[path]) == before &&
+                  gLastFixMonoMs - coolT0 == 315000u, "a held run doesn't outlast 10 s without evidence either");
+        }
+
+        // Cooldown began on a rejected fix, and the car then stopped a little farther on, seen
+        // but only while fixes were being held. The next leg still needs its own five accurate
+        // fixes: stops at the first place, or weak ones at the second, mustn't settle it.
+        for (int seen : {1, 3, 4, 5})
+            for (int weak : {0, 2, 5}) {
+                resetWorld(); run(15, 60, true, false, 100);
+                const std::string path = gTripPath;
+                const double before = serverMeters(g_disk.files[path]), total = gTripMeters;
+                run(15, 1, true, false, 2500);
+                run(11, 1, true, false, 100); run(6, 1, true, false, 100);
+                run(0, seen, true, false, 100);                     // 32 m past the last written fix
+                unseen(15, 20);
+                run(0, weak, true, false, 800, false, 3, 1, 8000);
+                run(0, 4, true, false, 100);
+                CHECK(gState == COOLDOWN && marks(path) == 0, "four accurate fixes at the second stop aren't enough");
+                run(0, 1, true, false, 100);
+                CHECK(marks(path) == 1 && fabs(serverMeters(g_disk.files[path]) - before - 332) < 1.5 &&
+                      fabs(gTripMeters - total - 332) < 1.5,
+                      "a leg after a stop beyond the anchor waits for its own five fixes");
+            }
+
+        // The last fix at a brief stop is one the server can't join a leg to: HDOP above 5, or
+        // no time. An earlier one there is repeated instead, so turning back keeps both ways.
+        for (bool timed : {true, false}) {
+            const auto path = seenStop(3);
+            const double before = serverMeters(g_disk.files[path]), total = gTripMeters;
+            unseen(15, 20); run(0, 2, true, false, 100);
+            Fix fx = gLastFix;
+            fx.monoMs += 1000; g_millis = fx.monoMs; ++gT;
+            if (timed) { fx.utcMs += 1000; fx.hdop = 8; } else { fx.utcMs = 0; fx.hasUtc = false; }
+            tripFsmOnFix(fx);
+            for (int i = 0; i < 20; ++i) { gLat -= 12.25 / 111320.0; run(0, 1, true, false, 2500); }
+            for (int i = 0; i < 3; ++i) { gLat -= 10.0 / 111320.0; run(5, 1, true, false, 100); }
+            CHECK(gState == ACTIVE && marks(path) == 1 &&
+                  fabs(serverMeters(g_disk.files[path]) - before - 560) < 1.5 && fabs(gTripMeters - total - 310) < 1.5,
+                  timed ? "a brief stop that ends on HDOP 8 keeps both ways" : "and so does one that ends on an untimed fix");
+        }
+        // The same for the fifth parked fix: the mark waits for one the server can use.
+        {
+            const auto path = seenStop(3);
+            unseen(15, 20); run(0, 4, true, false, 100);
+            Fix fx = gLastFix;
+            fx.monoMs += 1000; g_millis = fx.monoMs; ++gT; fx.utcMs = 0; fx.hasUtc = false;
+            tripFsmOnFix(fx);
+            CHECK(marks(path) == 0, "an untimed fifth fix isn't marked");
+            run(0, 1, true, false, 100);
+            CHECK(marks(path) == 1 && isWhole(path), "the next one is, and the drive is whole");
+        }
+        for (bool splitDue : {false, true}) {
+            const auto path = seenStop(3);
+            unseen(15, 20, false); run(15, 1, true, false, 100);
+            Fix fx = gResumeBuf[0];
+            fx.monoMs += 1000; g_millis = fx.monoMs; ++gT; fx.speedMps = 0; fx.hdop = 1; fx.utcMs = 0; fx.hasUtc = false;
+            tripFsmOnFix(fx);
+            if (splitDue) gTripBytes = TRIP_SPLIT_BYTES;
+            run(0, 4, true, false, 100);
+            CHECK(marks(path) == 1 && isWhole(path) && (gTripPath != path) == splitDue,
+                  splitDue ? "and a split waits for the one that does" : "nor does an untimed held fix take the mark");
+        }
+
+        // Wander at the first stop, then no fix at all until one good moving fix. The server
+        // skips that one (HDOP), and it mustn't keep the wander before the leg either.
+        {
+            const auto path = seenStop(3);
+            const double parkedLat = gLat;
+            gLat = parkedLat - 18.0 / 111320.0; run(3.0f, 1, true, false, 600);
+            gLat = parkedLat; run(0, 1, true, false, 600);
+            unseen(15, 20, false); run(15, 1, true, false, 100); run(0, 5, true, false, 100);
+            CHECK(marks(path) == 1 && isWhole(path), "wander held before a complete outage isn't counted");
+        }
 
         // A size split waits for the arrival, so the leg stays in the closed piece.
         for (int due = 1; due <= 5; ++due) {
@@ -2464,6 +2547,17 @@ int main(int argc, char** argv) {
             CHECK(next != path && gState == COOLDOWN && marks(path) == 1 && isWhole(path) &&
                   marks(next) == 0 && serverMeters(g_disk.files[next]) == 0 && gTripMeters == 0,
                   "a size split due during an arrival keeps the leg in the first piece");
+        }
+
+        // Nor may it come between a held fix the server skips and the mark after it.
+        {
+            const auto path = seenStop(3);
+            unseen(15, 20, false); run(15, 1, true, false, 100);
+            CHECK(gResumeCount == 1 && gResumeBuf[0].hdop > RESUME_COMPACT_MAX_HDOP, "the first fix after an outage has its HDOP");
+            gTripBytes = TRIP_SPLIT_BYTES;
+            run(0, 5, true, false, 100);
+            CHECK(gTripPath != path && marks(path) == 1 && isWhole(path) && marks(gTripPath) == 0 &&
+                  serverMeters(g_disk.files[gTripPath]) == 0, "a split while held fixes are written keeps the leg whole");
         }
 
         // Storage runs low on the fifth fix: it is in the file, so both totals count it.

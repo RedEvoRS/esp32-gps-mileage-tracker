@@ -326,15 +326,16 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   between two seen stops with no good moving fix: a trusted stopped fix >=30 m
   from the anchor and the previous one, after a gap of t s with metres <= t*t
   (GPS and monotonic time), starts it; 5 start-accuracy stopped fixes >=30 m from the
-  first stop confirm it the same way, a closer trusted fix cancels it. The point
+  first stop confirm it the same way, a closer trusted fix cancels it, and earlier away
+  stops can't confirm meanwhile. The point
   that confirms (or, if fixes were held, the first held one after the leg) gets
   `<type>arrived</type>`; driving on from a stop already written repeats its last
-  fix with the mark. Servers before v1.36 ignore it. HDOP > 5 fixes don't hide a
+  fix with the mark, which goes on a timed fix with HDOP <= 5 if there is one. Servers before v1.36 ignore it. HDOP > 5 fixes don't hide a
   leg, and a size split waits for its confirmation. A rejected fix can start COOLDOWN; the anchor then
   moves to the first trusted stopped fix if that is >=30 m away. The original
   deadline holds except for a bounded grace: a held run whose newest fix is
-  moving or such an away stop, with one in the last 10 s and no other trusted
-  stopped fix, may
+  moving, or that has counted such an away stop, with one in the last 10 s and no
+  other trusted stopped fix past the deadline, may
   confirm up to 20 s past it (320 s hard cap; `loop()` also finalizes a
   COOLDOWN trip at 320 s with no fix). On confirm, the buffer flushes in order
   (including across size splits) from the departure run: held fixes before it
@@ -525,7 +526,7 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   nonstop driving). It protects the server's memory: the ingest parses the
   whole body at once, peaking at ~9x its size. Firmware splits long trips
   into pieces below 8 MiB, half the server cap, reserving room for pending
-  points and closing tags. Each piece uploads separately, with no arming
+  points and closing tags (tens of kB over if a missed leg is pending). Each piece uploads separately, with no arming
   gap between pieces. gunicorn `--timeout 900` lets an 8 MiB piece upload
   at 10 kB/s (~839 s), with a margin for handling it. The timeout includes
   reading the body. Early 401/413 replies drain up to 4x the cap for at most

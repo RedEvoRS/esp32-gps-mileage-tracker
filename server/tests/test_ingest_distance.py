@@ -260,6 +260,20 @@ class UnseenLeg(unittest.TestCase):
             marked = [back[0] | {"type": ARRIVED} | changes] + back[1:]
             self.assertGreaterEqual(meters(summary([a, b + marked])), plain - 0.2)
 
+    def test_another_jump_does_not_make_the_leg_implausible(self):
+        # A 150 m leg, then a stray stopped fix 160 m away one second before the mark.
+        a, b = self.track(leg_m=150)
+        b[3] = pt(1210, 0, 94, 0.0)
+        self.assertAlmostEqual(meters(summary([a, b])), 1050, delta=1)
+        # Two missed legs with a brief stop between them, the second longer and faster.
+        a, b = self.track(None, marked=0, leg_m=400, leg_s=40, parked_fixes=4)
+        c = [pt(1750, 0, 128, 0.0, kind=ARRIVED)]
+        self.assertAlmostEqual(meters(summary([a, b, c])), 1750, delta=1)
+        # The last counted fix has no time, but the stopped ones after it do.
+        a, b = self.track()
+        a[60] |= {"t": None}
+        self.assertAlmostEqual(meters(summary([a, b])), 1200, delta=1)
+
     def test_mark_on_the_first_point_adds_nothing(self):
         self.assertEqual(meters(summary([[pt(0, 0, 0, 0.0, kind=ARRIVED), pt(1, 0, 1, 0.0)]])), 0)
 
@@ -269,7 +283,7 @@ class UnseenLeg(unittest.TestCase):
         for second in (30, 65, 75, 80, 94, 200):
             before, after = distance_sides(parsed, T0 + timedelta(seconds=second))
             self.assertAlmostEqual(before + after, total, delta=1)
-        before, after = distance_sides(parsed, T0 + timedelta(seconds=82.5))  # halfway
+        before, after = distance_sides(parsed, T0 + timedelta(seconds=80.5))  # halfway
         self.assertAlmostEqual(after, 150, delta=1)
 
     def test_year_split_leaves_the_wait_out_of_the_leg(self):
@@ -277,6 +291,11 @@ class UnseenLeg(unittest.TestCase):
         before, after = distance_sides(ing.parse_gpx(gpx(self.track())), T0 + timedelta(seconds=69))
         self.assertAlmostEqual(before, 900, delta=1)
         self.assertAlmostEqual(after, 300, delta=1)
+        # Midnight falls after it arrived, while the tracker waits for accurate fixes.
+        track = self.track(marked=150, parked_fixes=160)
+        before, after = distance_sides(ing.parse_gpx(gpx(track)), T0 + timedelta(seconds=120))
+        self.assertAlmostEqual(before, 1200, delta=1)
+        self.assertEqual(after, 0)
 
 
 class UploadEndToEnd(unittest.TestCase):

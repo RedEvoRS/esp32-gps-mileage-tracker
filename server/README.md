@@ -867,7 +867,8 @@ new-year share is the remainder, rounded to three decimals. This preserves
 the saved total even for older summaries and merged drives. Nothing is written
 to the trip files or database. A step from the last moving fix to a stopped fix
 can add mileage after midnight. A stationary cooldown with no counted distance
-after midnight leaves the drive in its start year.
+after midnight leaves the drive in its start year. For a leg counted by a marked
+arrival, waiting at the stop before or after it isn't driving time.
 
 Splitting requires complete timing, a readable valid GPX and exactly one year
 end. Otherwise the drive stays whole in its start year (or the first recorded

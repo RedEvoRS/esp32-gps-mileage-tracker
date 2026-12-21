@@ -235,24 +235,30 @@ def _step(a, b, require_time=False, arrived=False):
     return (d if moving else 0.0), derived
 
 
-def _leg_start(stops, p):
-    """Where and when the vehicle left for p, a fix marked ARRIVED.
+def _leg(stops, p):
+    """The step to p, a fix marked ARRIVED: (start, end, meters, derived_mps).
 
     stops is the last counted fix and the uncounted ones after it, which are at
-    one end of the leg or the other. The leg starts at the counted fix, but the
-    wait there isn't travel: it left at the last fix before the widest jump.
+    one end of the leg or the other. The leg runs from the counted fix to p.
+    Whether it is plausible is judged over all of that time, because a stray fix
+    or a second leg can make the widest jump a different one. But waiting at either
+    end isn't travel, so the ends get the times of the two fixes around that jump.
     """
-    left = max(pairwise([*stops, p]),
-               key=lambda s: _haversine_m(s[0]["lat"], s[0]["lon"], s[1]["lat"], s[1]["lon"]))[0]
-    return {**stops[0], "time": left["time"] or stops[0]["time"]}
+    start = {**stops[0], "time": next((s["time"] for s in stops if s["time"]), None)}
+    d, derived = _step(start, p, require_time=True, arrived=True)
+    left, right = max(pairwise([*stops, p]),
+                      key=lambda s: _haversine_m(s[0]["lat"], s[0]["lon"], s[1]["lat"], s[1]["lon"]))
+    if left["time"] and right["time"] and right["time"] > left["time"]:
+        return {**start, "time": left["time"]}, {**p, "time": right["time"]}, d, derived
+    return start, p, d, derived
 
 
 def _counted_steps(parsed):
     """Usable fixes and their counted steps, carrying the baseline across gaps.
 
     Yields (start, fix, meters, derived_mps). The start is the previous usable
-    fix, except at a fix marked ARRIVED: that step starts where the vehicle
-    stopped before the leg GPS missed, if that is the longer way. So a mark can
+    fix, except at a fix marked ARRIVED: that step is the leg GPS missed, from
+    where the vehicle stopped before it, if that is the longer way. So a mark can
     add miles but never take away a step that counts without it.
     """
     last_good = None
@@ -265,16 +271,13 @@ def _counted_steps(parsed):
             arrived = arrived or p.get("arrived", False)
             if p["hdop"] is not None and p["hdop"] > MAX_HDOP:
                 continue
-            start, d, derived = last_good, 0.0, None
-            if start is not None:
-                d, derived = _step(start, p, require_time=first_in_seg)
+            step = last_good, p, 0.0, None
+            if last_good is not None:
+                step = last_good, p, *_step(last_good, p, require_time=first_in_seg)
                 if arrived:
-                    leg = _leg_start(stops, p)
-                    leg_d, leg_mps = _step(leg, p, require_time=True, arrived=True)
-                    if leg_d > d:
-                        start, d, derived = leg, leg_d, leg_mps
-            yield start, p, d, derived
-            if d:
+                    step = max(step, _leg(stops, p), key=lambda s: s[2])
+            yield step
+            if step[2]:
                 stops.clear()
             stops.append(p)
             last_good = p
