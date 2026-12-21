@@ -318,9 +318,15 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   1 Hz; runs of held stopped fixes collapse to their first/last and good-HDOP
   endpoints). Rejected fixes stay unrecorded without clearing the run. Resume
   confirms on a trusted moving fix >=30 m from the fixed stop anchor once the
-  held run has >=3 cumulative trusted moving fixes, keeping the original
-  deadline except for a bounded grace: a held run whose newest fix is moving,
-  with a trusted moving fix in the last 10 s and no trusted stopped fix, may
+  held run has >=3 cumulative trusted moving fixes, or on 5 trusted stopped
+  fixes >=30 m away (a closer trusted fix clears the count): in-trip accuracy
+  if the file ends on a moving point, start accuracy if it ends on a stopped
+  one. That second way stays in COOLDOWN with the anchor and a fresh five
+  minutes at the new stop. A rejected fix can start COOLDOWN; the anchor then
+  moves to the first trusted stopped fix if that is >=30 m away. The original
+  deadline holds except for a bounded grace: a held run whose newest fix is
+  moving or such an away stop, with one in the last 10 s and no other trusted
+  stopped fix, may
   confirm up to 20 s past it (320 s hard cap; `loop()` also finalizes a
   COOLDOWN trip at 320 s with no fix). On confirm, the buffer flushes in order
   (including across size splits) from the departure run: held fixes before it
@@ -331,8 +337,9 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   evict to the next moving fix), never writing unconfirmed points; expiry,
   low storage or power-off drops the buffer. Moves that never get 30 m from a
   stop (such as circling a garage ramp) are not recorded; real garage
-  multipath remains unverified. Cooldown adds no firmware distance; the
-  confirming fix starts a new baseline; rejected points count as stopped and
+  multipath remains unverified. A confirmed resume adds the steps it writes to
+  the firmware distance by the server's rule, but never across a >5 s gap;
+  unconfirmed fixes add nothing. Rejected points count as stopped and
   are not recorded. Fallback is disabled
   until boot GPS configuration succeeds or gives up after five attempts;
   after >10s without NAV-PVT from config end or the last NAV-PVT, warn once

@@ -2429,12 +2429,13 @@ int main(int argc, char** argv) {
         CHECK(wellFormedShape(g_sdDisk.files.at(piece1)) && g_sdDisk.files.at(piece1).size() < TRIP_SPLIT_BYTES &&
               count(g_sdDisk.files.at(piece1), "<trkpt ") == 42,
               "first piece closes strictly under 8 MiB after writing the first held fix");
-        CHECK(count(g_sdDisk.files.at(piece2), "<trkpt ") == 14 && gTripMeters == 0 &&
+        CHECK(count(g_sdDisk.files.at(piece2), "<trkpt ") == 14 && gTripMeters > 29 && gTripMeters < 31 &&
               times(g_sdDisk.files.at(piece1)).back() == times(g_sdDisk.files.at(piece2)).front(),
-              "second piece shares the boundary fix and holds the remaining thirteen resumed fixes");
+              "second piece shares the boundary fix, and holds and counts the remaining thirteen resumed fixes");
+        const double resumedMeters = gTripMeters;
         drive(12, 1);
-        CHECK(gTripMeters > 11 && gTripMeters < 13 && metersBefore > 500,
-              "distance on the resumed second piece starts from the confirming fix");
+        CHECK(gTripMeters > resumedMeters + 11 && gTripMeters < resumedMeters + 13 && metersBefore > 500,
+              "distance on the resumed second piece continues from the confirming fix");
 
         // Size split during a mixed moving + stopped held-run flush keeps piece 1
         // strictly below 8 MiB and carries both stopped and moving fixes into piece 2.
@@ -2456,6 +2457,37 @@ int main(int argc, char** argv) {
               count(g_sdDisk.files.at(mixPiece2), "<trkpt ") == 16 &&
               times(g_sdDisk.files.at(mixPiece1)).back() == times(g_sdDisk.files.at(mixPiece2)).front(),
               "mixed moving+stopped resume flush splits cleanly and shares the boundary fix");
+
+        // A size split while a hop that ended in a stop is written (#922): on its first
+        // point, or on its last. Both pieces hold it and the second stays in cooldown.
+        for (int pointsBeforeSplit : {1, 4}) {
+            resetWorld(); SD.cardPresent = true; g_sdDisk.capacity = 32 * 1024 * 1024;
+            setup(); drive(15, 40); drive(0, 1);
+            const std::string hopPiece1 = gTripPath;
+            padTripTo(TRIP_SPLIT_BYTES - (TRKPT_LINE_BYTES - 1) - strlen(GPX_EPILOGUE) - 10 -
+                      (pointsBeforeSplit - 1) * 119);
+            drive(20, 2); drive(0, 1);
+            const uint32_t stoppedAt = g_millis;
+            drive(0, 3);
+            CHECK(gState == COOLDOWN && gTripPath == hopPiece1 && gResumeCount == 4,
+                  "a 40 m hop and four parked fixes near the split boundary stay held");
+            drive(0, 1);
+            const std::string hopPiece2 = gTripPath;
+            CHECK(gState == COOLDOWN && hopPiece2 != hopPiece1 && g_sdDisk.files.size() == 2 && gResumeCount == 0 &&
+                  gCoolT0 == stoppedAt && wellFormedShape(g_sdDisk.files.at(hopPiece1)) &&
+                  g_sdDisk.files.at(hopPiece1).size() < TRIP_SPLIT_BYTES &&
+                  count(g_sdDisk.files.at(hopPiece1), "<trkpt ") == 41 + pointsBeforeSplit &&
+                  count(g_sdDisk.files.at(hopPiece2), "<trkpt ") == 5 - pointsBeforeSplit &&
+                  times(g_sdDisk.files.at(hopPiece1)).back() == times(g_sdDisk.files.at(hopPiece2)).front(),
+                  "the fifth writes the hop across the split, keeping the new stop and its timer");
+            CHECK(fabs(gTripMeters - (pointsBeforeSplit == 1 ? 20.0 : 0.0)) < 0.5,
+                  "the second piece counts only the distance it holds");
+            drive(0, 295);
+            CHECK(gState == COOLDOWN, "the second piece stays open for five minutes from the new stop");
+            drive(0, 1);
+            CHECK(gState == IDLE && g_millis - stoppedAt == COOL_MS && wellFormedShape(g_sdDisk.files.at(hopPiece2)),
+                  "then it closes on time");
+        }
 
         // Power-off and VBUS-off with held fixes drop them without writing.
         resetWorld(); drive(15, 20); drive(0, 1);
