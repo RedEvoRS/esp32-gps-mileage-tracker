@@ -123,7 +123,8 @@ four rules, all in `summarize()`:
   without a single good moving fix. Both ends of that leg are stopped fixes, so
   the first rule would drop it. Firmware v1.17 and later checks that the car
   really moved, then marks a point after the leg with `<type>arrived</type>`.
-  That point is joined by a straight line to the last point that counted.
+  That point is joined by a straight line to the last point that counted,
+  unless the step from the previous point already counts for more.
   Trips from older firmware have no marks, so their mileage doesn't change.
 
 For completely timed trips, `end_time` is the last moving fix or marked arrival,

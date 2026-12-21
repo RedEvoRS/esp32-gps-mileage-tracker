@@ -1168,8 +1168,8 @@ How it behaves once flashed:
   fixes are then written from where
   the car pulled away; earlier held fixes that never got 20.4 m from the stop
   are dropped as parked GPS wander. The tracker's own trip total counts the
-  written fixes, but never across a gap of more than five seconds. The server
-  does count a straight line across those gaps, so after poor reception its
+  written fixes, but never across a gap of more than five seconds, except for a
+  marked arrival. The server does count a straight line across those gaps, so after poor reception its
   miles can be higher. A gap over five seconds between accepted
   points starts a new track segment. The separate five-minute watchdog still
   ends a trip if all fixes disappear, and a trip still in cooldown closes

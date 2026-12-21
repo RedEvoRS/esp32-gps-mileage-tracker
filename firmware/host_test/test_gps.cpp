@@ -222,8 +222,8 @@ static double serverMeters(const std::string& gpx) {
         const ServerPt p = serverPt(pt);
         arrived = arrived || p.arrived;
         if (p.hdop > RESUME_COMPACT_MAX_HDOP) continue;
-        const double step = !have ? 0 : arrived ? haversineM(counted.lat, counted.lon, p.lat, p.lon)
-                                                : serverStep(last, p);
+        double step = have ? serverStep(last, p) : 0;
+        if (have && arrived) step = std::max(step, haversineM(counted.lat, counted.lon, p.lat, p.lon));
         meters += step;
         if (!have || step > 0) counted = p;
         last = p; have = true; arrived = false;
@@ -2237,8 +2237,9 @@ int main(int argc, char** argv) {
             const double meters = gTripMeters;
             run(15, 3, true, false, 100);
             const auto pts = trkpts(g_disk.files[path]);
-            CHECK(gState == ACTIVE && marks(path) == 1 && field(pts[pts.size() - 3], "type") == "arrived" &&
-                  isWhole(path), "driving on from a brief stop counts the unseen leg before it");
+            CHECK(gState == ACTIVE && marks(path) == 1 && field(pts[pts.size() - 4], "type") == "arrived" &&
+                  field(pts[pts.size() - 4], "time") == field(pts[pts.size() - 5], "time") && isWhole(path),
+                  "driving on from a brief stop repeats its last fix with the mark");
             CHECK(fabs(gTripMeters - meters - 345) < 1, "the tracker's own total agrees");
             run(15, 30, true, false, 100); run(0, 1, true, false, 100); parkToEnd(gCoolT0);
             CHECK(closed(path) && marks(path) == 1 && isWhole(path), "the rest of the drive is unaffected");
@@ -2252,20 +2253,111 @@ int main(int argc, char** argv) {
             CHECK(marks(path) == 1 && isWhole(path), "two unseen legs in a row are both counted");
         }
 
+        // The same brief stop, but the car then drives back the way it came. Both legs
+        // count in full: the mark mustn't replace them with a line from the first stop.
+        for (bool parks : {false, true}) {
+            const auto path = seenStop(3);
+            const double before = serverMeters(g_disk.files[path]), total = gTripMeters;
+            unseen(15, 20);
+            run(0, 3, true, false, 100);
+            for (int i = 0; i < 20; ++i) { gLat -= 12.25 / 111320.0; run(0, 1, true, false, 2500); }
+            for (int i = 0; i < 3; ++i) { gLat -= 10.0 / 111320.0; run(5, 1, true, false, 100); }
+            if (parks) parkToEnd(gCoolT0);
+            CHECK(marks(path) == 1 && fabs(serverMeters(g_disk.files[path]) - before - 560) < 1.5,
+                  parks ? "and still do once it has parked there" : "turning back after an unseen leg keeps both ways");
+            CHECK(fabs(gTripMeters - total - 310) < 1.5, "the tracker counts the marked leg and the steps it saw");
+        }
+
+        // GPS gives no fix at all, then one or two good moving fixes. RMC comes before
+        // GGA, so the first one still has the outage's HDOP and the server skips it.
+        for (bool ggaFirst : {false, true})
+            for (int good = 1; good <= 3; ++good) {
+                const auto path = seenStop(10);
+                unseen(15, 20, false);
+                run(15, good, true, ggaFirst, 100);
+                run(0, 5, true, ggaFirst, 100);
+                printf("    no fix, then %d good, %s first: server %.0f m of %.0f m\n", good, ggaFirst ? "GGA" : "RMC",
+                       serverMeters(g_disk.files[path]), haversineM(startLat, gLon, gLat, gLon));
+                CHECK(isWhole(path), "the drive is whole when GPS comes back from no fix at all");
+                parkToEnd(coolT0);
+                CHECK(closed(path) && isWhole(path), "and parking adds nothing");
+            }
+
         // Wander at the first stop is being held when the car leaves it unseen.
         for (bool parks : {true, false}) {
             const auto path = seenStop(3);
             const double parkedLat = gLat;
-            gLat = parkedLat - 6.0 / 111320.0;
-            run(3.0f, 2, true, false, 600); run(0, 3, true, false, 600);
+            gLat = parkedLat - 18.0 / 111320.0;
+            run(3.0f, 1, true, false, 600);
+            gLat = parkedLat;
+            run(0, 3, true, false, 600);
             CHECK(gResumeCount > 0 && trkpts(g_disk.files[path]).size() == written, "wander is held at the first stop");
             unseen(15, 20);
             run(0, parks ? 5 : 3, true, false, 100);
             if (!parks) run(15, 3, true, false, 100);
             CHECK(gState == (parks ? COOLDOWN : ACTIVE) && marks(path) == 1 &&
-                  fabs(serverMeters(g_disk.files[path]) - haversineM(startLat, gLon, gLat, gLon)) < 7,
+                  isWhole(path),
                   parks ? "a leg after held wander counts once the car has parked"
                         : "and once it drives on from the next stop");
+        }
+
+        // The same wander, a brief stop, then back the way it came: both legs still count.
+        {
+            const auto path = seenStop(3);
+            const double before = serverMeters(g_disk.files[path]), parkedLat = gLat;
+            gLat = parkedLat - 18.0 / 111320.0;
+            run(3.0f, 1, true, false, 600);
+            gLat = parkedLat;
+            run(0, 3, true, false, 600);
+            unseen(15, 20); run(0, 3, true, false, 100);
+            for (int i = 0; i < 20; ++i) { gLat -= 12.25 / 111320.0; run(0, 1, true, false, 2500); }
+            for (int i = 0; i < 3; ++i) { gLat -= 10.0 / 111320.0; run(5, 1, true, false, 100); }
+            CHECK(gState == ACTIVE && marks(path) == 1 && fabs(serverMeters(g_disk.files[path]) - before - 560) < 1.5,
+                  "turning back keeps both ways when the brief stop was held too");
+        }
+
+        // The stop itself was only seen while fixes were being held, because cooldown
+        // began on a rejected fix. The next stop needs trip-start accuracy all the same.
+        for (bool leaves : {true, false}) {
+            resetWorld(); run(15, 60, true, false, 100);
+            const std::string path = gTripPath;
+            const double before = serverMeters(g_disk.files[path]);
+            run(5, 1, true, false, 2500);
+            run(5, 1, true, false, 800, false, 3, 1, 8000);     // held
+            run(0, 5, true, false, 800, false, 3, 1, 8000);     // held: this is the stop
+            const double parkedLat = gLat;
+            if (leaves) unseen(15, 20); else gLat += 40.0 / 111320.0;
+            run(0, 5, true, false, 800, false, 3, 1, 8000);
+            CHECK(gState == COOLDOWN && serverMeters(g_disk.files[path]) == before,
+                  "five in-trip fixes confirm nothing once the car was seen to stop");
+            if (leaves) {
+                run(0, 5, true, false, 100);
+                CHECK(marks(path) == 1 && fabs(serverMeters(g_disk.files[path]) - before - 310) < 1.5,
+                      "five accurate ones then count the leg GPS missed");
+            } else {
+                gLat = parkedLat;
+                run(3, 3, true, false, 800, false, 3, 1, 8000);
+                CHECK(gState == COOLDOWN && serverMeters(g_disk.files[path]) == before,
+                      "and noise back at the stop doesn't resume the trip");
+            }
+        }
+
+        // Parked noise. A stray fix or slow drift, a gap, then accurate fixes back at the
+        // real stop: that is the car it always was, not an arrival.
+        for (bool drift : {false, true}) {
+            const auto path = seenStop(3);
+            const double before = serverMeters(g_disk.files[path]), parkedLat = gLat;
+            for (int cycle = 0; cycle < (drift ? 2 : 5); ++cycle) {
+                if (drift) for (int i = 0; i < 120; ++i) { gLat += 0.3 / 111320.0; run(0, 1, true, false, 100); }
+                else { run(0, 40, true, false, 100); gLat = parkedLat + (cycle % 2 ? 35.0 : -35.0) / 111320.0;
+                       run(0, 1, true, false, 800, false, 3, 1, 8000); }
+                run(0, 7, true, false, 2500);
+                gLat = parkedLat;
+                run(0, 5, true, false, 100);
+            }
+            CHECK(parkToEnd(coolT0) == 300 && closed(path) && marks(path) == 0 &&
+                  serverMeters(g_disk.files[path]) == before, drift ? "nor is slow drift that snaps back"
+                                                           : "coming back from a stray fix isn't an arrival");
         }
 
         // Parked noise. Accurate stopped fixes jump 40 m with no gap, or farther than a
@@ -2280,6 +2372,21 @@ int main(int argc, char** argv) {
             gLat += j.meters / 111320.0;
             CHECK(parkToEnd(coolT0) == 300 && closed(path) && marks(path) == 0 &&
                   serverMeters(g_disk.files[path]) == before, j.what);
+        }
+        // A receiver clock that steps back, or forward, isn't time to drive in.
+        for (int stepMs : {-1000, 31000}) {
+            const auto path = seenStop(30);
+            const double before = serverMeters(g_disk.files[path]);
+            for (int i = 0; i < 6; ++i) {
+                Fix fx = gLastFix;
+                if (i == 0) fx.lat += 40.0 / 111320.0;
+                fx.utcMs += i ? 1000 : stepMs;
+                fx.monoMs += 1000; g_millis = fx.monoMs;
+                fx.newSegment = fixGapMs(gLastFix, fx) > SEG_GAP_MS;
+                tripFsmOnFix(fx);
+            }
+            CHECK(gState == COOLDOWN && trkpts(g_disk.files[path]).size() == written + 6 && marks(path) == 0 &&
+                  serverMeters(g_disk.files[path]) == before, "a jump when the receiver's clock steps isn't a leg");
         }
         {
             const auto path = seenStop(30);
@@ -2328,16 +2435,47 @@ int main(int argc, char** argv) {
                   "the fifth parked fix counts it inside the grace");
         }
 
-        // A size split on the marked point leaves it in the closed piece.
-        {
+        // Its limits hold too: no arrival at the 320 s cap, or after 10 s without evidence.
+        for (bool cap : {true, false}) {
+            const auto path = seenStop(284);
+            unseen(15, 14); run(0, 2, true, false, 100);        // 298-299 s
+            if (cap) {
+                run(0, 9, true, false, 2500); run(0, 1, true, false, 100);   // 309 s
+                run(0, 9, true, false, 2500); run(0, 1, true, false, 100);   // 319 s, the fourth
+                CHECK(gState == COOLDOWN && marks(path) == 0, "four parked fixes spread over the grace");
+                run(0, 1, true, false, 100);
+            } else {
+                run(0, 10, true, false, 2500); run(0, 1, true, false, 100);  // 310 s
+            }
+            CHECK(gState == IDLE && marks(path) == 0 && closed(path) &&
+                  gLastFixMonoMs - coolT0 == (cap ? 320000u : 310000u),
+                  cap ? "a fifth at the 320 s cap is too late" : "a fix 11 s after the last one is too late");
+        }
+
+        // A size split waits for the arrival, so the leg stays in the closed piece.
+        for (int due = 1; due <= 5; ++due) {
             const auto path = seenStop(3);
-            unseen(15, 20); run(0, 4, true, false, 100);
+            unseen(15, 20); run(0, due - 1, true, false, 100);
             gTripBytes = TRIP_SPLIT_BYTES;
+            run(0, 5 - due, true, false, 100);
+            CHECK(gTripPath == path, "no split while a leg is waiting for its five fixes");
             run(0, 1, true, false, 100);
             const std::string next = gTripPath;
             CHECK(next != path && gState == COOLDOWN && marks(path) == 1 && isWhole(path) &&
                   marks(next) == 0 && serverMeters(g_disk.files[next]) == 0 && gTripMeters == 0,
-                  "a size split on the marked point keeps the leg in the first piece");
+                  "a size split due during an arrival keeps the leg in the first piece");
+        }
+
+        // Storage runs low on the fifth fix: it is in the file, so both totals count it.
+        {
+            const auto path = seenStop(3);
+            unseen(15, 20); run(0, 4, true, false, 100);
+            const double total = gTripMeters;
+            g_disk.capacity = g_disk.used() + FS_STOP_FREE - 1;
+            gFsCheckT0 = gLastFixMonoMs - FS_CHECK_MS;
+            run(0, 1, true, false, 100);
+            CHECK(closed(path) && marks(path) == 1 && isWhole(path) && fabs(gTripMeters - total - 300) < 1,
+                  "low storage on the marked point leaves both totals whole");
         }
     }
 

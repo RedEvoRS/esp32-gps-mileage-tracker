@@ -564,6 +564,7 @@ static double gStopLat = 0, gStopLon = 0;
 // the first arrived. A held fix within RESUME_METERS of the anchor clears them.
 static unsigned gAwayStops = 0;
 static uint32_t gAwayStopT0 = 0;
+static bool     gStopHeld = false; // a held fix shows the car stopped at the anchor
 // A leg GPS missed (#923): the car was seen stopped at gLegLat/gLegLon, and the
 // next good fix is stopped too, but somewhere else. The server counts nothing
 // between two stopped points, so the leg is lost unless a point after it is
@@ -864,7 +865,7 @@ static bool gpsSpeedTrusted(bool starting) {
 
 static void armBufReset() { gArmHead = gArmCount = 0; }
 static void legReset() { gLeg = false; gLegStops = 0; }
-static void resumeBufReset() { gResumeCount = 0; gAwayStops = 0; legReset(); }
+static void resumeBufReset() { gResumeCount = 0; gAwayStops = 0; gStopHeld = false; legReset(); }
 
 static uint64_t fixGapMs(const Fix& prev, const Fix& cur) {
     return cur.hasUtc && prev.hasUtc ?
@@ -1110,7 +1111,8 @@ static void flushPending(FileWriter& w) {
 // =================================================================
 // Reserve the pending tail, one more point (including a segment break),
 // and the closing tags. A point is at most 255 bytes, including fractional
-// UTC. Checking after each fix leaves the complete file below 8 MiB.
+// UTC. Checking after each fix leaves the complete file below 8 MiB, or a few
+// kB over if the split had to wait for a leg GPS missed (#923).
 static bool tripShouldSplit(size_t bytes, size_t pendingCount) {
     return bytes + (pendingCount + 1) * (TRKPT_LINE_BYTES - 1) +
            strlen(GPX_EPILOGUE) >= TRIP_SPLIT_BYTES;
@@ -1497,22 +1499,33 @@ static bool cooldownExpired(uint32_t now, bool stillStopped) {
 // that the car drove away and stopped somewhere else (#922).
 static bool awayStop(const Fix& fx, double metersOut) {
     if (fx.speedMps > END_MPS || metersOut < RESUME_METERS) return false;
-    // The trip file ends on a moving point: the car was never seen to stop at
-    // the anchor, so it must have stopped farther on. With nothing held, one
-    // such fix is written straight away. After a stop that was seen, parked
-    // noise is the likelier cause, so ask for the trip-start accuracy.
-    return fx.startTrusted || gLastFix.speedMps > END_MPS;
+    // The trip file ends on a moving point and no held fix shows a stop: the car
+    // was never seen to stop at the anchor, so it must have stopped farther on.
+    // With nothing held, one such fix is written straight away. After a stop that
+    // was seen, parked noise is the likelier cause, so ask for the trip-start
+    // accuracy.
+    return fx.startTrusted || (gLastFix.speedMps > END_MPS && !gStopHeld);
 }
 
 // Whether the car may have driven from one stopped fix to the next with no good
 // moving fix on the way (#923). From a standstill to a standstill, a car
 // covers at most about t*t metres in t seconds (4 m/s2 both ways), so a real leg
 // leaves a gap in the good fixes. Parked noise that drifts or jumps doesn't.
+// The gap must show on both clocks, because the receiver's can step.
 static bool unseenLeg(const Fix& from, const Fix& to) {
     if (from.speedMps > END_MPS) return false; // the server counts this step anyway
     const double meters = haversineM(from.lat, from.lon, to.lat, to.lon);
-    const double seconds = fixGapMs(from, to) / 1000.0;
+    const double seconds = min(fixGapMs(from, to), uint64_t(uint32_t(to.monoMs - from.monoMs))) / 1000.0;
     return meters >= RESUME_METERS && meters <= seconds * seconds;
+}
+
+// The newest fix the server will use: it skips HDOP above 5. RMC comes before
+// GGA, so the first fix after an outage still carries the outage's HDOP. If it
+// is also the only moving one, the leg before it needs a mark (#923).
+static const Fix& newestUsedFix() {
+    for (size_t i = gResumeCount; i-- > 0;)
+        if (gResumeBuf[i].hdop <= RESUME_COMPACT_MAX_HDOP) return gResumeBuf[i];
+    return gLastFix;
 }
 
 // First held fix to write when the resume confirms (#911). gResumeBuf[n - 1] is
@@ -1625,25 +1638,29 @@ static void tripFsmOnFix(const Fix& fx) {
             break;
         }
         const bool moving = speed > END_MPS;
-        const Fix& before = gResumeCount > 0 ? gResumeBuf[gResumeCount - 1] : gLastFix;
+        const double metersOut = haversineM(gStopLat, gStopLon, fx.lat, fx.lon);
+        const Fix& before = newestUsedFix();
         if (!gLeg && !moving && unseenLeg(before, fx)) {
             gLeg = true; gLegStops = 0; gLegT0 = now;
             gLegLat = before.lat; gLegLon = before.lon;
         }
         const double legM = gLeg ? haversineM(gLegLat, gLegLon, fx.lat, fx.lon) : 0;
-        if (legM < RESUME_METERS) legReset(); // back at the stop: it was noise
+        // Back where the leg began, or at the stop anchor: it was noise.
+        if (legM < RESUME_METERS || metersOut < RESUME_METERS) legReset();
         // As after any stop that was seen, only trip-start accuracy counts.
         const bool legStop = gLeg && !moving && fx.startTrusted;
-        if (legStop) { ++gLegStops; gLastResumeMs = now; }
 
         if (!moving && gResumeCount == 0) {
+            const bool expired = cooldownExpired(now, !legStop);
+            if (legStop) { ++gLegStops; gLastResumeMs = now; }
             Fix stopped = fx;
-            stopped.arrived = gLegStops >= RESUME_STOP_FIXES;
-            if (!writeOrBufferTrkpt(stopped) || tripStorageLow(now)) { gState = FINALIZING; break; }
+            stopped.arrived = !expired && gLegStops >= RESUME_STOP_FIXES;
+            if (!writeOrBufferTrkpt(stopped)) { gState = FINALIZING; break; }
             wroteFix = true;
+            if (stopped.arrived) gTripMeters += legM; // as the server will
+            if (tripStorageLow(now)) { gState = FINALIZING; break; }
             if (stopped.arrived) {
-                // Count the leg as the server will, and start this stop afresh.
-                gTripMeters += legM;
+                // Start this stop afresh.
                 gStopLat = fx.lat; gStopLon = fx.lon;
                 gCoolT0 = gLegT0;
                 legReset();
@@ -1652,11 +1669,10 @@ static void tripFsmOnFix(const Fix& fx) {
             // Cooldown began on a rejected fix, so the anchor is the last moving
             // point, and the car drove on from it. Measure from this stop, or
             // parked noise would already be RESUME_METERS out (#922).
-            if (gLastFix.speedMps > END_MPS &&
-                haversineM(gStopLat, gStopLon, fx.lat, fx.lon) >= RESUME_METERS) {
+            if (gLastFix.speedMps > END_MPS && metersOut >= RESUME_METERS) {
                 gStopLat = fx.lat; gStopLon = fx.lon;
             }
-            if (cooldownExpired(now, !legStop)) gState = FINALIZING;
+            if (expired) gState = FINALIZING;
             break;
         }
         // In-trip accuracy permits a real drive-off in degraded sky. Once a held
@@ -1665,7 +1681,6 @@ static void tripFsmOnFix(const Fix& fx) {
         // instead of being dropped at every stop. Parked noise still stays inside
         // 30 m and is dropped at the original 5-minute deadline or power-off.
         recordLastFix = false;
-        const double metersOut = haversineM(gStopLat, gStopLon, fx.lat, fx.lon);
         const bool stoppedAway = awayStop(fx, metersOut);
         // Keep the original deadline while collecting evidence of movement,
         // plus the bounded grace for a pull-away already under way (#909).
@@ -1676,10 +1691,11 @@ static void tripFsmOnFix(const Fix& fx) {
             break;
         }
         resumeBufPush(fx);
-        if (metersOut < RESUME_METERS) gAwayStops = 0;
+        if (metersOut < RESUME_METERS) { gAwayStops = 0; gStopHeld = gStopHeld || !moving; }
         if (moving) ++gResumeFixes;
         else if (stoppedAway && gAwayStops++ == 0) gAwayStopT0 = now;
-        if (moving || stoppedAway) gLastResumeMs = now;
+        if (legStop) ++gLegStops;
+        if (moving || stoppedAway || legStop) gLastResumeMs = now;
         // Two ways to confirm: the car is driving away, or it drove away and has
         // already stopped somewhere else, too soon for RESUME_FIXES (#922).
         const bool parked = gAwayStops >= RESUME_STOP_FIXES || gLegStops >= RESUME_STOP_FIXES;
@@ -1687,23 +1703,37 @@ static void tripFsmOnFix(const Fix& fx) {
             const size_t n = gResumeCount;
             size_t moved = n; // one past the newest moving fix; later ones are all written
             while (moved > 1 && gResumeBuf[moved - 1].speedMps <= END_MPS) --moved;
-            const size_t first = resumeDepartureStart(moved);
+            size_t first = resumeDepartureStart(moved);
             const uint32_t stopT0 = gAwayStops >= RESUME_STOP_FIXES ? gAwayStopT0 : gLegT0;
-            // Part of the way was a leg GPS missed. Mark the first fix after it,
-            // or the server won't count it (#923). The newest fix always is after.
-            if (gLegStops > 0) {
-                size_t i = first;
-                while (i + 1 < n && int32_t(gResumeBuf[i].monoMs - gLegT0) < 0) ++i;
-                gResumeBuf[i].arrived = true;
+            bool ok = true;
+            // Part of the way was a leg GPS missed. Mark a fix at the stop after
+            // it, or the server won't count it (#923).
+            if (gLegStops > 0 && int32_t(gLastFix.monoMs - gLegT0) >= 0) {
+                // That stop is already in the file. Repeat its last fix with the
+                // mark. Marking the drive-off instead would replace the way from
+                // that stop with a line from the one before it.
+                Fix stop = gLastFix;
+                stop.newSegment = false; stop.arrived = true;
+                ok = writeOrBufferTrkpt(stop);
+                if (ok) gTripMeters += haversineM(gLegLat, gLegLon, stop.lat, stop.lon);
+                else gState = FINALIZING;
+            } else if (gLegStops > 0) {
+                size_t at = 0; // that stop is held; the newest fix always is after the leg
+                while (at + 1 < n && int32_t(gResumeBuf[at].monoMs - gLegT0) < 0) ++at;
+                // The car left with the leg, so drop parked wander held before it (#911).
+                bool wander = true;
+                for (size_t i = 0; i < at; ++i)
+                    wander = wander && haversineM(gStopLat, gStopLon, gResumeBuf[i].lat, gResumeBuf[i].lon) < RESUME_PARKED_M;
+                first = wander ? at : min(first, at);
+                gResumeBuf[at].arrived = gResumeBuf[at].newSegment = true;
             }
             resumeBufReset();
-            bool ok = true;
             // Count what is written, by the server's rule: a step counts if either
             // end was moving. Never bridge a GPS gap (newSegment). Add each step
             // before the split check, because a split logs this piece's total
             // and restarts it at zero.
             const Fix* prev = gHaveLastFix ? &gLastFix : nullptr;
-            for (size_t i = first; i < n; ++i) {
+            for (size_t i = first; ok && i < n; ++i) {
                 const Fix& held = gResumeBuf[i];
                 if (!writeOrBufferTrkpt(held)) {
                     ok = false;
@@ -1741,7 +1771,9 @@ static void tripFsmOnFix(const Fix& fx) {
         break;   // handled immediately below, not on the NEXT fix
     }
 
-    if (wroteFix && (gState == ACTIVE || gState == COOLDOWN) &&
+    // A split waits while a leg GPS missed is being confirmed, at most until this
+    // cooldown ends: the new piece wouldn't have the stop the leg began at.
+    if (wroteFix && (gState == ACTIVE || gState == COOLDOWN) && !gLeg &&
         tripShouldSplit(gTripBytes, gPendCount)) {
         splitTrip(fx, gState, gCoolT0);
     } else if (gState == FINALIZING) {

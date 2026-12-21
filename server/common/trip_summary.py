@@ -3,6 +3,7 @@
 import math
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from itertools import pairwise
 from xml.parsers import expat
 
 # Unit conversions, named so the math below reads in plain English.
@@ -234,16 +235,28 @@ def _step(a, b, require_time=False, arrived=False):
     return (d if moving else 0.0), derived
 
 
+def _leg_start(stops, p):
+    """Where and when the vehicle left for p, a fix marked ARRIVED.
+
+    stops is the last counted fix and the uncounted ones after it, which are at
+    one end of the leg or the other. The leg starts at the counted fix, but the
+    wait there isn't travel: it left at the last fix before the widest jump.
+    """
+    left = max(pairwise([*stops, p]),
+               key=lambda s: _haversine_m(s[0]["lat"], s[0]["lon"], s[1]["lat"], s[1]["lon"]))[0]
+    return {**stops[0], "time": left["time"] or stops[0]["time"]}
+
+
 def _counted_steps(parsed):
     """Usable fixes and their counted steps, carrying the baseline across gaps.
 
     Yields (start, fix, meters, derived_mps). The start is the previous usable
-    fix, except at a fix marked ARRIVED: that step starts at the last fix that
-    was counted, which is where the vehicle stopped before the leg GPS missed.
-    The uncounted stopped fixes in between are at one stop or the other.
+    fix, except at a fix marked ARRIVED: that step starts where the vehicle
+    stopped before the leg GPS missed, if that is the longer way. So a mark can
+    add miles but never take away a step that counts without it.
     """
     last_good = None
-    last_counted = None
+    stops = []  # the last counted fix and the usable ones after it
     arrived = False
     for seg in parsed["segments"]:
         first_in_seg = True
@@ -253,16 +266,17 @@ def _counted_steps(parsed):
             if p["hdop"] is not None and p["hdop"] > MAX_HDOP:
                 continue
             start, d, derived = last_good, 0.0, None
-            if last_good is None:
-                last_counted = p
-            elif arrived:
-                start = last_counted
-                d, derived = _step(start, p, require_time=True, arrived=True)
-            else:
+            if start is not None:
                 d, derived = _step(start, p, require_time=first_in_seg)
+                if arrived:
+                    leg = _leg_start(stops, p)
+                    leg_d, leg_mps = _step(leg, p, require_time=True, arrived=True)
+                    if leg_d > d:
+                        start, d, derived = leg, leg_d, leg_mps
             yield start, p, d, derived
             if d:
-                last_counted = p
+                stops.clear()
+            stops.append(p)
             last_good = p
             first_in_seg = arrived = False
 
@@ -305,7 +319,8 @@ def summarize(parsed):
 
     Firmware v1.17 and later marks a fix ARRIVED when the vehicle got from one
     stop to another with no good moving fix on the way. Both ends of that leg
-    are stopped fixes, so without the mark it would look like GPS scatter.
+    are stopped fixes, so without the mark it would look like GPS scatter. The
+    leg is a straight line too, from the last fix that counted.
 
     end_time is the last fix where the vehicle was moving (or ARRIVED), so the
     firmware's 5-minute stationary cooldown doesn't stretch every trip;

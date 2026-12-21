@@ -322,12 +322,15 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   fixes >=30 m away (a closer trusted fix clears the count): in-trip accuracy
   if the file ends on a moving point, start accuracy if it ends on a stopped
   one. That second way stays in COOLDOWN with the anchor and a fresh five
-  minutes at the new stop. A leg between two seen stops with no good moving
-  fix: a trusted stopped fix >=30 m from the previous one, after a gap of t s
-  with metres <= t*t, starts it; 5 start-accuracy stopped fixes >=30 m from the
+  minutes at the new stop; a stop seen only in held fixes counts as seen. A leg
+  between two seen stops with no good moving fix: a trusted stopped fix >=30 m
+  from the anchor and the previous one, after a gap of t s with metres <= t*t
+  (GPS and monotonic time), starts it; 5 start-accuracy stopped fixes >=30 m from the
   first stop confirm it the same way, a closer trusted fix cancels it. The point
   that confirms (or, if fixes were held, the first held one after the leg) gets
-  `<type>arrived</type>`; servers before v1.36 ignore it. A rejected fix can start COOLDOWN; the anchor then
+  `<type>arrived</type>`; driving on from a stop already written repeats its last
+  fix with the mark. Servers before v1.36 ignore it. HDOP > 5 fixes don't hide a
+  leg, and a size split waits for its confirmation. A rejected fix can start COOLDOWN; the anchor then
   moves to the first trusted stopped fix if that is >=30 m away. The original
   deadline holds except for a bounded grace: a held run whose newest fix is
   moving or such an away stop, with one in the last 10 s and no other trusted
@@ -495,7 +498,7 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   `.json` summary out (atomic writes); distance = haversine over moving
   steps only (speed > 2 mph at either end), HDOP > 5 and > 60 m/s jumps
   skipped, GPS gaps bridged by straight line, a firmware `<type>arrived</type>`
-  point joined to the last counted one (`summarize()`, tests in
+  point joined to the last counted one if that adds miles (`summarize()`, tests in
   `server/tests/`). GPX with a DTD/entities, times before 2000 or more than a
   day ahead, or non-finite derived numbers gets 400 before anything is written.
   Timed GPX ignores `X-Trip-Id` and uses its timestamp-derived UTC ID (no device
