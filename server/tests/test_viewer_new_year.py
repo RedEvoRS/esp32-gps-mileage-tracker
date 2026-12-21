@@ -471,7 +471,7 @@ class NewYearTests(YearTestBase):
             "timing_status": "complete", "timed_from": "2027-01-01T07:59:30+00:00",
             "start_time": "2027-01-01T07:59:30+00:00", "end_time": "2027-01-01T08:00:30+00:00",
             "recorded_until": "2027-01-01T08:00:30+00:00", "duration_seconds": 60,
-            "summary_version": 3, "distance_miles": .497, "max_speed_mph": 22.4,
+            "summary_version": 4, "distance_miles": .497, "max_speed_mph": 22.4,
             "avg_speed_mph": 29.8, "num_points": 3,
             "bbox": {"min_lat": 0, "max_lat": 0, "min_lon": 0, "max_lon": 800 * 180 / (math.pi * 6371000)},
             "_end_dt": self.CUT + timedelta(seconds=30),
