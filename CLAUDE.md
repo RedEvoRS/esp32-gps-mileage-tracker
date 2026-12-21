@@ -318,9 +318,24 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   1 Hz; runs of held stopped fixes collapse to their first/last and good-HDOP
   endpoints). Rejected fixes stay unrecorded without clearing the run. Resume
   confirms on a trusted moving fix >=30 m from the fixed stop anchor once the
-  held run has >=3 cumulative trusted moving fixes, keeping the original
-  deadline except for a bounded grace: a held run whose newest fix is moving,
-  with a trusted moving fix in the last 10 s and no trusted stopped fix, may
+  held run has >=3 cumulative trusted moving fixes, or on 5 trusted stopped
+  fixes >=30 m away (a closer trusted fix clears the count): in-trip accuracy
+  if the file ends on a moving point, start accuracy if it ends on a stopped
+  one. That second way stays in COOLDOWN with the anchor and a fresh five
+  minutes at the new stop; a stop seen only in held fixes counts as seen. A leg
+  between two seen stops with no good moving fix: a trusted stopped fix >=30 m
+  from the anchor and the previous one, after a gap of t s with metres <= t*t
+  (GPS and monotonic time), starts it; 5 start-accuracy stopped fixes >=30 m from the
+  first stop confirm it the same way, a closer trusted fix cancels it, and earlier away
+  stops can't confirm meanwhile. The point
+  that confirms (or, if fixes were held, the first held one after the leg) gets
+  `<type>arrived</type>`; driving on from a stop already written repeats its last
+  fix with the mark, which goes on a timed fix with HDOP <= 5 if there is one. Servers before v1.36 ignore it. HDOP > 5 fixes don't hide a
+  leg, and a size split waits for its confirmation. A rejected fix can start COOLDOWN; the anchor then
+  moves to the first trusted stopped fix if that is >=30 m away. The original
+  deadline holds except for a bounded grace: a held run whose newest fix is
+  moving, or that has counted such an away stop, with one in the last 10 s and no
+  other trusted stopped fix past the deadline, may
   confirm up to 20 s past it (320 s hard cap; `loop()` also finalizes a
   COOLDOWN trip at 320 s with no fix). On confirm, the buffer flushes in order
   (including across size splits) from the departure run: held fixes before it
@@ -331,8 +346,10 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   evict to the next moving fix), never writing unconfirmed points; expiry,
   low storage or power-off drops the buffer. Moves that never get 30 m from a
   stop (such as circling a garage ramp) are not recorded; real garage
-  multipath remains unverified. Cooldown adds no firmware distance; the
-  confirming fix starts a new baseline; rejected points count as stopped and
+  multipath remains unverified. A confirmed resume adds the steps it writes to
+  the firmware distance by the server's rule, but never across a >5 s gap
+  except a marked arrival's straight line;
+  unconfirmed fixes add nothing. Rejected points count as stopped and
   are not recorded. Fallback is disabled
   until boot GPS configuration succeeds or gives up after five attempts;
   after >10s without NAV-PVT from config end or the last NAV-PVT, warn once
@@ -481,7 +498,8 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
 - Ingest port: 8090, bearer token auth, GPX body in → raw `.gpx` + derived
   `.json` summary out (atomic writes); distance = haversine over moving
   steps only (speed > 2 mph at either end), HDOP > 5 and > 60 m/s jumps
-  skipped, GPS gaps bridged by straight line (`summarize()`, tests in
+  skipped, GPS gaps bridged by straight line, a firmware `<type>arrived</type>`
+  point joined to the last counted one if that adds miles (`summarize()`, tests in
   `server/tests/`). GPX with a DTD/entities, times before 2000 or more than a
   day ahead, or non-finite derived numbers gets 400 before anything is written.
   Timed GPX ignores `X-Trip-Id` and uses its timestamp-derived UTC ID (no device
@@ -508,7 +526,7 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   nonstop driving). It protects the server's memory: the ingest parses the
   whole body at once, peaking at ~9x its size. Firmware splits long trips
   into pieces below 8 MiB, half the server cap, reserving room for pending
-  points and closing tags. Each piece uploads separately, with no arming
+  points and closing tags (tens of kB over if a missed leg is pending). Each piece uploads separately, with no arming
   gap between pieces. gunicorn `--timeout 900` lets an 8 MiB piece upload
   at 10 kB/s (~839 s), with a margin for handling it. The timeout includes
   reading the body. Early 401/413 replies drain up to 4x the cap for at most

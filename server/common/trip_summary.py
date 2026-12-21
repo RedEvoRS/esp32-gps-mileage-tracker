@@ -3,6 +3,7 @@
 import math
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from itertools import pairwise
 from xml.parsers import expat
 
 # Unit conversions, named so the math below reads in plain English.
@@ -11,7 +12,7 @@ MPS_TO_MPH = 2.2369362920544
 
 # Distance and timing model. Bump SUMMARY_VERSION whenever these rules change, so
 # summaries written under the old rules can be found and recomputed.
-SUMMARY_VERSION = 3
+SUMMARY_VERSION = 4
 # Below this speed at both ends of a step, the vehicle is parked or stopped
 # at a light and the step is GPS scatter. 2 mph matches the firmware's
 # END_MPS, the speed at which it decides a drive is winding down.
@@ -21,6 +22,9 @@ MAX_PLAUSIBLE_MPS = 60.0
 # Fixes with a worse horizontal dilution of precision than this are left
 # out of the distance; their neighbours are joined directly instead.
 MAX_HDOP = 5.0
+# Trackpoint <type> the firmware (v1.17 and later) writes when it is sure the
+# car drove between two stops although GPS never showed it moving (#923).
+ARRIVED = "arrived"
 MAX_UPLOAD_TEXT = 128
 
 
@@ -76,7 +80,7 @@ def parse_gpx(raw_bytes, *, time_bounds=None):
     Returns a dict:
         {
           "creator": str | None,
-          "segments": [ [ {lat, lon, time, speed_mps}, ... ], ... ],
+          "segments": [ [ {lat, lon, time, speed_mps, hdop, arrived}, ... ], ... ],
           "metadata_time": datetime | None,
         }
 
@@ -150,6 +154,7 @@ def parse_gpx(raw_bytes, *, time_bounds=None):
                 t_el = None
                 speed_mps = None
                 hdop = None
+                arrived = False
                 for sub in pt.iter():
                     name = _local(sub.tag)
                     if name == "time" and t_el is None:
@@ -166,6 +171,8 @@ def parse_gpx(raw_bytes, *, time_bounds=None):
                             hdop = float(sub.text)
                         except (TypeError, ValueError):
                             pass
+                    elif name == "type" and sub.text == ARRIVED:
+                        arrived = True
 
                 for name, value in (("speed", speed_mps), ("hdop", hdop)):
                     if value is not None and (not math.isfinite(value) or value < 0):
@@ -178,6 +185,7 @@ def parse_gpx(raw_bytes, *, time_bounds=None):
                         "time": _parse_iso(t_el.text) if t_el is not None else None,
                         "speed_mps": speed_mps,
                         "hdop": hdop,
+                        "arrived": arrived,
                     }
                 )
             if points:
@@ -186,7 +194,7 @@ def parse_gpx(raw_bytes, *, time_bounds=None):
     return {"creator": creator, "segments": segments, "metadata_time": metadata_time}
 
 
-def _step(a, b, require_time=False):
+def _step(a, b, require_time=False, arrived=False):
     """Distance in meters to count for the step a -> b, plus its derived speed.
 
     Returns (meters, derived_mps). meters is 0 when the step shouldn't count:
@@ -198,6 +206,8 @@ def _step(a, b, require_time=False):
     Movement comes from the device's Doppler speed where present, falling
     back to distance/time. With require_time (bridging a GPS gap), a step
     without timestamps can't be checked for plausibility and isn't counted.
+    With arrived, the firmware already knows the vehicle moved, so the speeds
+    at the two ends, both stops, don't matter.
     derived_mps is None when there's no usable time difference.
     """
     d = _haversine_m(a["lat"], a["lon"], b["lat"], b["lon"])
@@ -214,7 +224,9 @@ def _step(a, b, require_time=False):
         return 0.0, None
 
     speeds = [s for s in (a["speed_mps"], b["speed_mps"]) if s is not None]
-    if speeds:
+    if arrived:
+        moving = True
+    elif speeds:
         moving = max(speeds) > STATIONARY_MPS
     elif derived is not None:
         moving = derived > STATIONARY_MPS
@@ -223,19 +235,53 @@ def _step(a, b, require_time=False):
     return (d if moving else 0.0), derived
 
 
+def _leg(stops, p):
+    """The step to p, a fix marked ARRIVED: (start, end, meters, derived_mps).
+
+    stops is the last counted fix and the uncounted ones after it, which are at
+    one end of the leg or the other. The leg runs from the counted fix to p.
+    Whether it is plausible is judged over all of that time, because a stray fix
+    or a second leg can make the widest jump a different one. But waiting at either
+    end isn't travel, so the ends get the times of the two fixes around that jump.
+    """
+    start = {**stops[0], "time": next((s["time"] for s in stops if s["time"]), None)}
+    d, derived = _step(start, p, require_time=True, arrived=True)
+    left, right = max(pairwise([*stops, p]),
+                      key=lambda s: _haversine_m(s[0]["lat"], s[0]["lon"], s[1]["lat"], s[1]["lon"]))
+    if left["time"] and right["time"] and right["time"] > left["time"]:
+        return {**start, "time": left["time"]}, {**p, "time": right["time"]}, d, derived
+    return start, p, d, derived
+
+
 def _counted_steps(parsed):
-    """Usable fixes and their counted steps, carrying the baseline across gaps."""
+    """Usable fixes and their counted steps, carrying the baseline across gaps.
+
+    Yields (start, fix, meters, derived_mps). The start is the previous usable
+    fix, except at a fix marked ARRIVED: that step is the leg GPS missed, from
+    where the vehicle stopped before it, if that is the longer way. So a mark can
+    add miles but never take away a step that counts without it.
+    """
     last_good = None
+    stops = []  # the last counted fix and the usable ones after it
+    arrived = False
     for seg in parsed["segments"]:
         first_in_seg = True
         for p in seg:
+            # A mark on a fix that is skipped here applies to the next usable one.
+            arrived = arrived or p.get("arrived", False)
             if p["hdop"] is not None and p["hdop"] > MAX_HDOP:
                 continue
-            d, derived = (_step(last_good, p, require_time=first_in_seg)
-                          if last_good is not None else (0.0, None))
-            yield last_good, p, d, derived
+            step = last_good, p, 0.0, None
+            if last_good is not None:
+                step = last_good, p, *_step(last_good, p, require_time=first_in_seg)
+                if arrived:
+                    step = max(step, _leg(stops, p), key=lambda s: s[2])
+            yield step
+            if step[2]:
+                stops.clear()
+            stops.append(p)
             last_good = p
-            first_in_seg = False
+            first_in_seg = arrived = False
 
 
 def distance_sides(parsed, cut):
@@ -274,7 +320,12 @@ def summarize(parsed):
     only undercount what was driven -- dropping the gap entirely lost the
     whole gap's distance.
 
-    end_time is the last fix where the vehicle was moving, so the
+    Firmware v1.17 and later marks a fix ARRIVED when the vehicle got from one
+    stop to another with no good moving fix on the way. Both ends of that leg
+    are stopped fixes, so without the mark it would look like GPS scatter. The
+    leg is a straight line too, from the last fix that counted.
+
+    end_time is the last fix where the vehicle was moving (or ARRIVED), so the
     firmware's 5-minute stationary cooldown doesn't stretch every trip;
     the final timestamp in the file is kept as recorded_until. Max speed
     prefers the device-reported speed, else distance/time. Average speed
@@ -293,8 +344,8 @@ def summarize(parsed):
         p["time"]
         for p in all_points
         if p["time"] is not None
-        and p["speed_mps"] is not None
-        and p["speed_mps"] > STATIONARY_MPS
+        and (p.get("arrived")
+             or (p["speed_mps"] is not None and p["speed_mps"] > STATIONARY_MPS))
     ]
     end_time = max(moving_times) if moving_times else recorded_until
     duration_seconds = (

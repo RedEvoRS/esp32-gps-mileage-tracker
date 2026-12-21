@@ -11,7 +11,7 @@ from xml.parsers import expat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from common.trip_summary import parse_gpx, summarize, _parse_iso
+from common.trip_summary import ARRIVED, parse_gpx, summarize, _parse_iso
 import trip_log
 
 MERGE_MAX_GAP = timedelta(minutes=15)
@@ -237,9 +237,12 @@ def combined_gpx(data_root, keys):
                 pt = ET.SubElement(seg, "trkpt", lat=str(p["lat"]), lon=str(p["lon"]))
                 if p["time"] is not None:
                     ET.SubElement(pt, "time").text = p["time"].isoformat()
-                for tag, field in (("speed", "speed_mps"), ("hdop", "hdop")):
-                    if p[field] is not None:
-                        ET.SubElement(pt, tag).text = str(p[field])
+                if p["speed_mps"] is not None:
+                    ET.SubElement(pt, "speed").text = str(p["speed_mps"])
+                if p["arrived"]:
+                    ET.SubElement(pt, "type").text = ARRIVED
+                if p["hdop"] is not None:
+                    ET.SubElement(pt, "hdop").text = str(p["hdop"])
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 

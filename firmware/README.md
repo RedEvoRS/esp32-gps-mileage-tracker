@@ -483,7 +483,7 @@ a card. Stage 4 has since recorded two real drives on the card.
 - **Power cuts:** FAT copes with a sudden power loss worse than LittleFS
   does. The 18650 is what lets the logger close its files and unmount the
   card cleanly after the car's USB power goes away, so keep it fitted.
-- **Very long trips:** firmware splits a trip into pieces below 8 MiB,
+- **Very long trips:** firmware splits a trip into pieces of about 8 MiB,
   half the server's 16 MiB upload limit. Recording continues immediately
   with the boundary fix shared by both pieces, and each is queued for a separate upload.
   A very long drive can therefore show up as more than one trip. In the
@@ -1154,17 +1154,23 @@ How it behaves once flashed:
   it does not change GPX times.
   Rejected speeds count as stopped: arming resets, or an active trip enters
   its normal five-minute cooldown. Rejected points enter neither GPX nor
-  the distance total, and distance never bridges across them. Trusted
+  the distance total. Trusted
   stopped fixes in cooldown enter GPX straight away without adding distance
   until the first trusted fix above 2 mph; from then on, fixes are held.
   Leaving cooldown requires three trusted fixes above 2 mph (not necessarily
   consecutive) and a trusted moving fix at least 30 m from where the car
-  stopped. The five-minute deadline keeps running, except that a pull-away
-  already under way may confirm up to 20 s past it (see `DESIGN.md`). The
-  confirming fix resumes ACTIVE and establishes a new distance baseline,
-  without bridging across cooldown. Held fixes are then written from where
+  stopped. If the car parks before that, five trusted stopped fixes at least
+  30 m away save the held fixes instead, and a new five-minute cooldown starts
+  there. The same five fixes also save a drive between two stops that GPS missed
+  completely: the tracker marks the arrival in the GPX, and the server (v1.36 or
+  later) counts a straight line between the stops. The five-minute deadline keeps running, except that a pull-away
+  already under way may confirm up to 20 s past it (see `DESIGN.md`). Held
+  fixes are then written from where
   the car pulled away; earlier held fixes that never got 20.4 m from the stop
-  are dropped as parked GPS wander. A gap over five seconds between accepted
+  are dropped as parked GPS wander. The tracker's own trip total counts the
+  written fixes, but never across a gap of more than five seconds, except for a
+  marked arrival. The server does count a straight line across those gaps, so after poor reception its
+  miles can be higher. A gap over five seconds between accepted
   points starts a new track segment. The separate five-minute watchdog still
   ends a trip if all fixes disappear, and a trip still in cooldown closes
   320 s after it stopped even with no fix.

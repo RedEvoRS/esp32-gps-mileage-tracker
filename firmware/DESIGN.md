@@ -284,7 +284,33 @@ its commit, in the 5x8 font on up to two lines; `Debug OFF` has no version.
   short 5–6 m creeps can have only two moving fixes and degraded sky rejects
   intermediate fixes). The stop anchor is the fix that entered cooldown, or
   the preceding trusted ACTIVE fix if the entering fix was rejected; it does
-  not follow parked wander or change during a size split.
+  not follow parked wander or change during a size split. After a rejected
+  entry the car was still moving at the anchor, so if the first trusted stopped
+  fix is 30 m or more away, the anchor moves to it. Otherwise any wander at the
+  real parking place would already count as 30 m out and resume the trip.
+  A held run also confirms when the car has already stopped again somewhere
+  else (#922). Good reception can last only a fix or two before the car parks,
+  so the third moving fix never comes. Dropping the run then lost everything
+  since the last good point, which could be hundreds of metres. `awayStop()`
+  decides which stopped fixes count, and `RESUME_STOP_FIXES` (5) of them
+  confirm the run. Each must be at least 30 m from the anchor, and a trusted
+  fix closer than that clears the count. Rejected fixes in between don't. The
+  accuracy they need depends on what the file ends with:
+  - **A moving point:** the in-trip gate is enough. The car was last seen
+    driving, so it must have stopped farther on, and with nothing held, one
+    such fix is already written straight away. If a held fix shows the car
+    stopped near the anchor, the next rule applies instead.
+  - **A stopped point:** the car was seen to stop at the anchor, so parked
+    noise is the likelier explanation. The fixes must pass the stricter
+    trip-start gate (0.5 m/s, 5 m).
+  The held run is then written like any other resume, and cooldown carries on
+  from the new stop: the anchor becomes the confirming fix and the five minutes
+  run from the first of the five. That is what would have happened if a third
+  moving fix had resumed the trip just before it stopped. Keeping the old
+  deadline instead would end a slow queue of poorly seen hops early. Five fixes
+  fit inside the ten seconds that USB power must stay off
+  (`VBUS_OFF_CONFIRM_MS`) before the trip closes, so switching the car off on
+  arrival still keeps the ending. Fewer than five by then are dropped.
   At 1 Hz, 320 slots cover the 300-second cooldown plus its 20-second resume
   grace, so the buffer cannot overflow. If a higher-rate receiver (>1 Hz) still fills it, interior runs of
   three or more moving fixes thin by half (keeping endpoints and path shape),
@@ -293,24 +319,31 @@ its commit, in the 5x8 font on up to two lines; `Debug OFF` has no version.
   disk, so parked noise stays out of GPX.
   The original 300-second deadline (`COOL_MS`) stays in force, with one
   bounded exception (`cooldownExpired()`): a held run that is visibly pulling
-  away may keep collecting for up to `RESUME_GRACE_MS` (20 seconds) past it.
-  That needs a moving newest held fix, a trusted moving fix within the last
-  `RESUME_GRACE_GAP_MS` (10 seconds) and no trusted stopped fix since the
+  away, or has just stopped away from the anchor, may keep collecting for up to
+  `RESUME_GRACE_MS` (20 seconds) past it. That needs a newest held fix that was
+  moving, or a stop already counted by `awayStop()`, one of those within the last
+  `RESUME_GRACE_GAP_MS` (10 seconds), and no other trusted stopped fix since the
   deadline; any of those failing, or the 320-second cap, ends cooldown, and
   expiry still takes precedence over resume. A drive-off that starts in the
   last seconds of a five-minute stop therefore resumes the same trip instead
   of splitting it (and, in sky that rejects its first fixes, losing the rest
-  of the drive), while parked noise that stalls, or reports a stopped fix,
-  ends at 300 seconds as before. Stopped fixes written before any moving fix
+  of the drive), while parked noise that stalls, or reports a stopped fix near
+  the anchor, ends at 300 seconds as before. Stopped fixes that confirm a leg GPS
+  missed (below) get the same grace; any others written before a moving fix
   keep the plain 300-second deadline. If no fix arrives at all, `loop()`
   finalizes a COOLDOWN trip at 320 seconds after `gCoolT0`.
   On confirmation, `gResumeBuf` writes chronologically from
-  `resumeDepartureStart()`, splitting safely between points if needed; the
-  confirming fix starts a new firmware distance baseline without bridging
-  across cooldown or rejected fixes. The firmware never counted held parked
-  wander, but the server counts every GPX step with a moving end, so writing
+  `resumeDepartureStart()`, splitting safely between points if needed; each
+  step between written fixes, starting at the last fix written before the
+  held run, adds to the firmware distance if either end was moving and there
+  is no GPS gap (`<trkseg>` break) between them (#921). That is the server's
+  rule except at gaps, which the firmware does not bridge, so its own total
+  still reads low after a stretch of rejected fixes. Each step is added
+  before the split check, so it lands in the piece that holds it. Held parked
+  wander must stay out of the file, because the server would count it: writing
   minutes of poor-sky wander added up to a few hundred metres per stop.
-  `resumeDepartureStart()` walks back from the confirming fix: a moving fix
+  `resumeDepartureStart()` walks back from the newest moving fix, which is the
+  confirming fix unless stopped fixes confirmed the run: a moving fix
   stays in the departure run while it is no farther from the stop anchor than
   every later moving fix, and a stopped fix stays while it is within
   `RESUME_DEPART_SLACK_M` (3 m) of that, until the run reaches a fix within
@@ -328,12 +361,59 @@ its commit, in the 5x8 font on up to two lines; `Debug OFF` has no version.
   Because parked GPS noise can wander roughly 20 m, any move after a stop that
   never reaches 30 m from the stop anchor before cooldown ends or power-off—such
   as moving to the next parking space, circling a tight parking-garage ramp,
-  or a final short creep right before parking—is not recorded. A drive-off in
+  or a final short creep right before parking—is not recorded. Nor is a leg GPS
+  missed after a stop that was seen, if the new stop never gets five fixes at
+  trip-start accuracy, as in a garage with a poor signal. A drive-off in
   the final second or two of a five-minute stop, or a crawl too slow to reach
   30 m within the grace, can still end the trip before it confirms. Real
   multipath can jump beyond 30 m even when its accuracy estimates pass, so
   this is a conservative noise filter, not proof of motion. Garage behavior
   still needs real receiver measurements.
+- **A leg GPS missed (#923):** the car is seen to stop, drives on without one
+  good moving fix, and is next seen stopped somewhere else. The server counts a
+  step only if one end was moving, so it counted nothing for that leg, although
+  both stops were in the file. The server can't tell such a leg from parked
+  noise, because the GPX doesn't carry the receiver's accuracy estimates. The
+  firmware has them, so it decides and marks the file:
+  - `unseenLeg()` starts a leg when a trusted stopped fix is at least 30 m from
+    the stop anchor and from the previous trusted fix, also stopped, and the gap
+    between them was long
+    enough to drive it. From a standstill to a standstill, at a hard 4 m/s² both
+    ways, a car covers at most `t*t` metres in `t` seconds. Noise that drifts, or
+    jumps from one fix to the next, leaves no such gap. The gap must show in both
+    GPS time and the board's own clock, because GPS time can step, even backwards.
+    A moving fix
+    with HDOP above 5 doesn't hide a leg, because the server skips it. The first
+    fix after a complete outage is one: RMC comes before GGA, so it still carries
+    the outage's HDOP.
+  - Five stopped fixes at trip-start accuracy, all at least 30 m from the first
+    stop, confirm it. A trusted fix closer than that cancels it, so a stray fix
+    or slow drift that returns to the real parking place isn't an arrival. Driving on
+    confirms it too, if at least one such fix was seen at the new stop and the
+    trip then resumes as usual. Until the leg is settled, stops counted before it
+    can't confirm the held run under the #922 rule, because writing the run would
+    forget the leg.
+  - One point gets `<type>arrived</type>`, a standard GPX 1.0 element. That is the
+    fifth fix, or the first one after the leg if fixes were being held. If the car
+    drives on from a new stop that is already in the file, the last fix there is
+    written again with the mark. Marking the drive-off instead would lose miles
+    when the car turns back. The mark goes on a fix the server can join a leg to,
+    with a time and an HDOP of 5 or less, if there is one. The server joins the marked point to the last point
+    it counted with a straight line, unless the step from the previous point
+    already counts for more, so a mark never lowers the miles. Cooldown
+    then carries on from the new stop with a fresh five minutes, as after #922.
+    The tracker adds the line to its own miles too, though the two can differ by
+    up to about 20 m if it dropped parked wander.
+  - Stopped fixes at the new stop are still written as they arrive, so a trip
+    that closes before the fifth keeps its last position, just not the distance.
+  - Two missed legs in a row can come out short if the stop between them got fewer
+    than five accurate fixes. They count as one straight line, or only the first
+    counts if fixes were being held at that stop.
+  - A size split waits until the leg is confirmed or cooldown ends, because the
+    next piece wouldn't have the stop the leg began at. That can put a piece tens
+    of kB over 8 MiB, far below the server's 16 MiB limit.
+  - Servers before v1.36 ignore the mark and count as they did. Updating the server
+    doesn't recalculate summaries already written, so update it before the tracker.
 - **FINALIZING:** `endTrip()` runs in the same FSM pass that requests it,
   rather than waiting for another fix. Ordinary completion returns to
   IDLE; size splitting can immediately start another piece. Write failures
@@ -562,7 +642,8 @@ install with a full erase. See the [firmware guide](README.md#using-the-larger-i
 for internal-trip backup, card-based enrollment restoration and recovery.
 
 `tripShouldSplit()` reserves pending points, another point and closing
-tags to keep each finished piece below 8 MiB. `tripFsmOnFix()` closes the
+tags to keep each finished piece below 8 MiB, or tens of kB over if it is waiting
+for a leg GPS missed (see COOLDOWN above). `tripFsmOnFix()` closes the
 old piece and starts the next without re-arming, sharing the boundary fix
 and preserving any cooldown deadline, provided the same store can still record.
 
