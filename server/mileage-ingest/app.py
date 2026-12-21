@@ -32,11 +32,13 @@ reuse their original directory even if the month or DISPLAY_TZ has changed:
                   avg_speed_mph, timing_status, timed_from, num_points, bbox{...}, gpx_file,
                   summary_version, gpx_sha256, _received_at, _received_from }
 
-Distance is the haversine sum over consecutive fixes, with three rules
+Distance is the haversine sum over consecutive fixes, with four rules
 (see summarize()): steps where the vehicle wasn't moving are GPS jitter
 and don't count; poor fixes (high HDOP) and physically impossible jumps
-are skipped; and a GPS gap between <trkseg>s is bridged with the straight
-line across it, which can only undercount what was really driven. The
+are skipped; a GPS gap between <trkseg>s is bridged with the straight
+line across it, which can only undercount what was really driven; and a
+fix the firmware marked <type>arrived</type> is joined to the last counted
+fix, because the car drove between two stops without a good moving fix. The
 raw GPX is kept byte-for-byte, so these rules can change and every
 summary be recomputed.
 """

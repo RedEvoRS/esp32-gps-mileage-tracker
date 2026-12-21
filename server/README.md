@@ -107,7 +107,7 @@ the track. A byte-for-byte retry with that GPX in place adds the digest.
 Ingest refuses trip and diagnostics folders or files that resolve outside its data folder.
 
 Distance is the great-circle (haversine) sum over consecutive fixes, with
-three rules, all in `summarize()`:
+four rules, all in `summarize()`:
 
 - **Stopped steps don't count.** If the device's speed at both ends of a
   step is under 2 mph, the vehicle was parked or at a light, and the step
@@ -119,10 +119,17 @@ three rules, all in `summarize()`:
   structure). The straight line across it is the shortest possible path,
   so bridging can only undercount, and leaving the gap out lost real miles.
   A bridge needs timestamps at both ends and a plausible speed.
+- **A marked arrival counts.** The car can get from one stop to the next
+  without a single good moving fix. Both ends of that leg are stopped fixes, so
+  the first rule would drop it. Firmware v1.17 and later checks that the car
+  really moved, then marks a point after the leg with `<type>arrived</type>`.
+  That point is joined by a straight line to the last point that counted.
+  Trips from older firmware have no marks, so their mileage doesn't change.
 
-For completely timed trips, `end_time` is the last moving fix, so the firmware's 5-minute cooldown
+For completely timed trips, `end_time` is the last moving fix or marked arrival,
+so the firmware's 5-minute cooldown
 doesn't stretch every trip; `recorded_until` keeps the final timestamp.
-Summary version 3 records `timing_status` as `complete`, `partial`, or
+Summary version 4 added marked arrivals. Since version 3, summaries record `timing_status` as `complete`, `partial`, or
 `untimed`. A partly timed trip retains its distance, but full-trip
 `start_time`, `end_time`, `duration_seconds`, and `avg_speed_mph` are null.
 `timed_from` and `recorded_until` describe only the timestamps actually

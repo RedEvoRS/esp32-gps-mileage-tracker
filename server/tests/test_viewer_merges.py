@@ -1730,6 +1730,29 @@ class ViewerMerges(unittest.TestCase):
         finally:
             book.close()
 
+    def test_merge_keeps_a_leg_the_firmware_marked(self):
+        """#923: the mark counts in the merged total and stays in the merged GPX."""
+        from common.trip_summary import parse_gpx, summarize
+        a, b = self.trip("a", 0), self.trip("b", 180, .01)
+        path = self.data / (b + ".gpx")
+        stop = self.base + timedelta(seconds=300)
+        path.write_bytes(path.read_bytes().replace(b"</trkseg></trk>", (
+            f'</trkseg><trkseg><trkpt lat="0" lon="{.01 + .0106}"><time>{stop.isoformat()}</time>'
+            "<speed>0</speed><type>arrived</type><hdop>1</hdop></trkpt></trkseg></trk>").encode()))
+        key = self.merged_key(self.merge(a, b))
+        merged = self.viewer.load_trips()[0][0]
+        parts = [parse_gpx((self.data / (k + ".gpx")).read_bytes()) for k in (a, b)]
+        segments = [seg for p in parts for seg in p["segments"]]
+        self.assertEqual(merged["distance_miles"], summarize({"segments": segments})["distance_miles"])
+        for seg in segments:
+            for point in seg:
+                point["arrived"] = False
+        unmarked = summarize({"segments": segments})["distance_miles"]
+        self.assertAlmostEqual((merged["distance_miles"] - unmarked) * 1609.344, 1112, delta=2)
+        raw = self.client.get(f"/gpx/{key}").data
+        self.assertEqual(raw.count(b"<type>arrived</type>"), 1)
+        self.assertEqual(summarize(parse_gpx(raw))["distance_miles"], merged["distance_miles"])
+
     def test_merge_recomputes_summary_map_exports_totals_cache_and_undo(self):
         a = self.trip("a", 0)
         b = self.trip("b", 180, .01)

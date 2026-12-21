@@ -327,7 +327,8 @@ its commit, in the 5x8 font on up to two lines; `Debug OFF` has no version.
   last seconds of a five-minute stop therefore resumes the same trip instead
   of splitting it (and, in sky that rejects its first fixes, losing the rest
   of the drive), while parked noise that stalls, or reports a stopped fix near
-  the anchor, ends at 300 seconds as before. Stopped fixes written before any moving fix
+  the anchor, ends at 300 seconds as before. Stopped fixes that confirm a leg GPS
+  missed (below) get the same grace; any others written before a moving fix
   keep the plain 300-second deadline. If no fix arrives at all, `loop()`
   finalizes a COOLDOWN trip at 320 seconds after `gCoolT0`.
   On confirmation, `gResumeBuf` writes chronologically from
@@ -359,14 +360,38 @@ its commit, in the 5x8 font on up to two lines; `Debug OFF` has no version.
   Because parked GPS noise can wander roughly 20 m, any move after a stop that
   never reaches 30 m from the stop anchor before cooldown ends or power-off—such
   as moving to the next parking space, circling a tight parking-garage ramp,
-  or a final short creep right before parking—is not recorded. Nor is a move of
-  any length after a stop that was seen, if no moving fix passes the gate on
-  the way: the server counts nothing between two stopped points. A drive-off in
+  or a final short creep right before parking—is not recorded. Nor is a leg GPS
+  missed after a stop that was seen, if the new stop never gets five fixes at
+  trip-start accuracy, as in a garage with a poor signal. A drive-off in
   the final second or two of a five-minute stop, or a crawl too slow to reach
   30 m within the grace, can still end the trip before it confirms. Real
   multipath can jump beyond 30 m even when its accuracy estimates pass, so
   this is a conservative noise filter, not proof of motion. Garage behavior
   still needs real receiver measurements.
+- **A leg GPS missed (#923):** the car is seen to stop, drives on without one
+  good moving fix, and is next seen stopped somewhere else. The server counts a
+  step only if one end was moving, so it counted nothing for that leg, although
+  both stops were in the file. The server can't tell such a leg from parked
+  noise, because the GPX doesn't carry the receiver's accuracy estimates. The
+  firmware has them, so it decides and marks the file:
+  - `unseenLeg()` starts a leg when a trusted stopped fix is at least 30 m from
+    the previous trusted fix, also stopped, and the gap between them was long
+    enough to drive it. From a standstill to a standstill, at a hard 4 m/s² both
+    ways, a car covers at most `t*t` metres in `t` seconds. Noise that drifts, or
+    jumps from one fix to the next, leaves no such gap.
+  - Five stopped fixes at trip-start accuracy, all at least 30 m from the first
+    stop, confirm it. A trusted fix closer than that cancels it. Driving on
+    confirms it too, if at least one such fix was seen at the new stop and the
+    trip then resumes as usual.
+  - One point gets `<type>arrived</type>`, a standard GPX 1.0 element. That is the
+    fifth fix, or the first one after the leg if fixes were being held. The
+    server joins it to the last point it counted with a straight line. Cooldown
+    then carries on from the new stop with a fresh five minutes, as after #922.
+    The tracker adds the same line to its own miles.
+  - Stopped fixes at the new stop are still written as they arrive, so a trip
+    that closes before the fifth keeps its last position, just not the distance.
+  - Servers before v1.36 ignore the mark and count as they did. A summary that is
+    already written isn't recalculated, so update the server before the tracker.
 - **FINALIZING:** `endTrip()` runs in the same FSM pass that requests it,
   rather than waiting for another fix. Ordinary completion returns to
   IDLE; size splitting can immediately start another piece. Write failures

@@ -197,9 +197,10 @@ static std::string field(const std::string& pt, const char* tag) {
     a += open.size(); return pt.substr(a, pt.find(close, a) - a);
 }
 // Server distance as server/common/trip_summary.py counts it: skip HDOP > 5.0,
-// count a step when either end is moving (> 2 mph). Tests never make jumps
+// count a step when either end is moving (> 2 mph), and join a point marked
+// <type>arrived</type> to the last counted one. Tests never make jumps
 // over 60 m/s, so that check is left out; <trkseg> joins count the same way.
-struct ServerPt { double lat, lon; float speed, hdop; };
+struct ServerPt { double lat, lon; float speed, hdop; bool arrived = false; };
 static ServerPt serverPt(const std::string& pt) {
     auto attr = [&](const char* name) {
         const std::string key = std::string(name) + "=\"";
@@ -207,7 +208,7 @@ static ServerPt serverPt(const std::string& pt) {
         return atof(pt.substr(a, pt.find('"', a) - a).c_str());
     };
     return {attr("lat"), attr("lon"), float(atof(field(pt, "speed").c_str())),
-            float(atof(field(pt, "hdop").c_str()))};
+            float(atof(field(pt, "hdop").c_str())), field(pt, "type") == "arrived"};
 }
 static double serverStep(const ServerPt& a, const ServerPt& b) {
     if (a.speed <= END_MPS && b.speed <= END_MPS) return 0;
@@ -215,13 +216,17 @@ static double serverStep(const ServerPt& a, const ServerPt& b) {
 }
 static double serverMeters(const std::string& gpx) {
     double meters = 0;
-    bool have = false;
-    ServerPt last{};
+    bool have = false, arrived = false;
+    ServerPt last{}, counted{};
     for (const auto& pt : trkpts(gpx)) {
         const ServerPt p = serverPt(pt);
+        arrived = arrived || p.arrived;
         if (p.hdop > RESUME_COMPACT_MAX_HDOP) continue;
-        if (have) meters += serverStep(last, p);
-        last = p; have = true;
+        const double step = !have ? 0 : arrived ? haversineM(counted.lat, counted.lon, p.lat, p.lon)
+                                                : serverStep(last, p);
+        meters += step;
+        if (!have || step > 0) counted = p;
+        last = p; have = true; arrived = false;
     }
     return meters;
 }
@@ -2120,6 +2125,219 @@ int main(int argc, char** argv) {
             CHECK(gState == IDLE && gLastFixMonoMs - coolT0 == 320000 &&
                   trkpts(g_disk.files[path]).size() == written && g_disk.files[path].find("</gpx>") != std::string::npos,
                   "the 320 s cap still wins and drops the held run");
+        }
+    }
+
+    printf("G48 a leg between two stops counts with no good moving fix on the way (#923)\n");
+    {
+        uint32_t coolT0 = 0; size_t written = 0;
+        double startLat = 0; // the first point the server uses; every drive heads due north
+        auto isWhole = [&](const std::string& path) {
+            return fabs(serverMeters(g_disk.files[path]) - haversineM(startLat, gLon, gLat, gLon)) < 0.5;
+        };
+        auto marks = [](const std::string& path) {
+            int n = 0;
+            for (const auto& pt : trkpts(g_disk.files[path])) n += field(pt, "type") == "arrived";
+            return n;
+        };
+        auto closed = [](const std::string& path) {
+            return gState == IDLE && tripFiles().size() == 1 && logCount("Trip finalized") == 1 &&
+                   g_disk.files[path].find("</gpx>") != std::string::npos;
+        };
+        // 60 s of driving, then `stopped` good fixes at a light.
+        auto seenStop = [&](int stopped) {
+            resetWorld(); run(15, 60, true, false, 100);
+            const std::string path = gTripPath;
+            for (const auto& pt : trkpts(g_disk.files[path])) {
+                const ServerPt p = serverPt(pt);
+                if (p.hdop <= RESUME_COMPACT_MAX_HDOP) { startLat = p.lat; break; }
+            }
+            run(0, 1, true, false, 100);
+            coolT0 = gCoolT0;
+            run(0, stopped - 1, true, false, 100);
+            written = trkpts(g_disk.files[path]).size();
+            return path;
+        };
+        // A leg GPS misses: every fix rejected, or none at all.
+        auto unseen = [](float mps, int seconds, bool anyFix = true) {
+            if (!anyFix) gLat += mps * seconds / 111320.0;
+            run(mps, seconds, anyFix, false, anyFix ? 2500 : -1);
+        };
+        // Good parked fixes until the trip closes; returns the seconds since `sinceMs`.
+        auto parkToEnd = [](uint32_t sinceMs, int sAcc = 100, uint32_t hAcc = 2000) {
+            for (int i = 0; i < 700 && gState != IDLE; ++i) run(0, 1, true, false, sAcc, false, 3, 1, hAcc);
+            return int((gLastFixMonoMs - sinceMs) / 1000);
+        };
+
+        // The #923 table: with no good moving fix the whole leg was missing.
+        for (int good = 0; good <= 4; ++good) {
+            const auto path = seenStop(10);
+            unseen(15, 20);
+            if (good) run(15, good, true, false, 100);
+            run(0, 5, true, false, 100);
+            printf("    %d good fixes: server %.0f m of %.0f m\n", good, serverMeters(g_disk.files[path]),
+                   haversineM(startLat, gLon, gLat, gLon));
+            CHECK(isWhole(path) && marks(path) == (good ? 0 : 1), "five parked fixes count the whole drive");
+            if (!good) CHECK(fabs(gTripMeters - 1200) < 17, "the tracker's own total counts the leg too");
+            parkToEnd(coolT0);
+            CHECK(closed(path) && isWhole(path), "parking afterwards adds nothing");
+            dump(("G48_" + std::to_string(good)).c_str());
+        }
+
+        // Fixes at the new stop are written as they arrive, as before. Only the fifth
+        // is marked, and the five minutes start again from the first.
+        for (bool anyFix : {true, false}) {
+            const auto path = seenStop(3);
+            unseen(10, 12, anyFix);
+            const double before = serverMeters(g_disk.files[path]);
+            run(0, 4, true, false, 100);
+            CHECK(trkpts(g_disk.files[path]).size() == written + 4 && marks(path) == 0 &&
+                  serverMeters(g_disk.files[path]) == before && gCoolT0 == coolT0,
+                  "four parked fixes are written unmarked and count nothing");
+            run(0, 1, true, false, 100);
+            const auto pts = trkpts(g_disk.files[path]);
+            CHECK(gState == COOLDOWN && pts.size() == written + 5 && field(pts.back(), "type") == "arrived" &&
+                  marks(path) == 1 && isWhole(path) && gCoolT0 == coolT0 + 15000,
+                  anyFix ? "the fifth marks a leg of rejected fixes" : "the fifth marks a leg with no fix at all");
+            CHECK(parkToEnd(coolT0 + 15000) == 300 && closed(path) && marks(path) == 1 && isWhole(path),
+                  "the trip ends five minutes after the second stop, with one mark");
+        }
+
+        // Switched off on arrival: the 10 s before the trip closes are enough.
+        {
+            const auto path = seenStop(3);
+            unseen(15, 20);
+            PMU.vbusIn = false; PMU.removeIrq = true; onPmuIrq();
+            run(0, 12, true, false, 100);
+            CHECK(closed(path) && marks(path) == 1 && isWhole(path), "switching off on arrival keeps the leg");
+            PMU.vbusIn = true;
+        }
+
+        // Accuracy recovers in steps: in-trip fixes first, then trip-start ones.
+        {
+            const auto path = seenStop(3);
+            unseen(15, 20);
+            run(0, 8, true, false, 800, false, 3, 1, 8000);
+            CHECK(marks(path) == 0, "in-trip accuracy alone doesn't count the leg");
+            run(0, 5, true, false, 100);
+            CHECK(marks(path) == 1 && isWhole(path), "five accurate fixes after it do");
+        }
+        {
+            const auto path = seenStop(3);
+            unseen(15, 20);
+            CHECK(parkToEnd(coolT0, 800, 8000) == 300 && closed(path) && marks(path) == 0,
+                  "with only in-trip accuracy the first deadline stands");
+        }
+
+        // Another light instead: seen for three fixes, then a drive-off in good sky.
+        {
+            const auto path = seenStop(3);
+            unseen(15, 20);
+            run(0, 3, true, false, 100);
+            const double meters = gTripMeters;
+            run(15, 3, true, false, 100);
+            const auto pts = trkpts(g_disk.files[path]);
+            CHECK(gState == ACTIVE && marks(path) == 1 && field(pts[pts.size() - 3], "type") == "arrived" &&
+                  isWhole(path), "driving on from a brief stop counts the unseen leg before it");
+            CHECK(fabs(gTripMeters - meters - 345) < 1, "the tracker's own total agrees");
+            run(15, 30, true, false, 100); run(0, 1, true, false, 100); parkToEnd(gCoolT0);
+            CHECK(closed(path) && marks(path) == 1 && isWhole(path), "the rest of the drive is unaffected");
+            dump("G48_light");
+        }
+        // Two unseen legs with two fixes at the light between them, then parked.
+        {
+            const auto path = seenStop(3);
+            unseen(15, 20); run(0, 2, true, false, 100);
+            unseen(15, 20); run(0, 5, true, false, 100);
+            CHECK(marks(path) == 1 && isWhole(path), "two unseen legs in a row are both counted");
+        }
+
+        // Wander at the first stop is being held when the car leaves it unseen.
+        for (bool parks : {true, false}) {
+            const auto path = seenStop(3);
+            const double parkedLat = gLat;
+            gLat = parkedLat - 6.0 / 111320.0;
+            run(3.0f, 2, true, false, 600); run(0, 3, true, false, 600);
+            CHECK(gResumeCount > 0 && trkpts(g_disk.files[path]).size() == written, "wander is held at the first stop");
+            unseen(15, 20);
+            run(0, parks ? 5 : 3, true, false, 100);
+            if (!parks) run(15, 3, true, false, 100);
+            CHECK(gState == (parks ? COOLDOWN : ACTIVE) && marks(path) == 1 &&
+                  fabs(serverMeters(g_disk.files[path]) - haversineM(startLat, gLon, gLat, gLon)) < 7,
+                  parks ? "a leg after held wander counts once the car has parked"
+                        : "and once it drives on from the next stop");
+        }
+
+        // Parked noise. Accurate stopped fixes jump 40 m with no gap, or farther than a
+        // car could go in the gap, or drift away slowly: never a leg.
+        struct Jump { int gapS; double meters; const char* what; };
+        for (const Jump& j : {Jump{0, 40, "a jump between two fixes isn't a leg"},
+                              Jump{5, 40, "nor is one after a gap too short to drive it"},
+                              Jump{8, 100, "however far it is"}}) {
+            const auto path = seenStop(30);
+            const double before = serverMeters(g_disk.files[path]);
+            if (j.gapS) run(0, j.gapS, true, false, 2500);
+            gLat += j.meters / 111320.0;
+            CHECK(parkToEnd(coolT0) == 300 && closed(path) && marks(path) == 0 &&
+                  serverMeters(g_disk.files[path]) == before, j.what);
+        }
+        {
+            const auto path = seenStop(30);
+            const double before = serverMeters(g_disk.files[path]), parkedLat = gLat;
+            for (int i = 0; i < 200; ++i) { gLat += 0.3 / 111320.0; run(0, 1, true, false, 100); }
+            CHECK(haversineM(parkedLat, gLon, gLat, gLon) > 55 && parkToEnd(coolT0) == 300 && closed(path) &&
+                  marks(path) == 0 && serverMeters(g_disk.files[path]) == before, "slow drift isn't a leg");
+        }
+        // A plausible gap, but the position comes back before five accurate fixes.
+        {
+            const auto path = seenStop(3);
+            const double before = serverMeters(g_disk.files[path]), parkedLat = gLat;
+            for (int i = 0; i < 40 && gState != IDLE; ++i) {
+                run(0, 10, true, false, 2500);
+                gLat = parkedLat + 40.0 / 111320.0;
+                run(0, 4, true, false, 100);
+                gLat = parkedLat;
+                run(0, 1, true, false, 100);
+            }
+            CHECK(closed(path) && marks(path) == 0 && serverMeters(g_disk.files[path]) == before &&
+                  gLastFixMonoMs - coolT0 <= COOL_MS + RESUME_GRACE_MS,
+                  "brief accurate jumps after gaps count nothing and don't extend the trip");
+        }
+        // Poor-accuracy wander at the new stop resumes nothing once the leg is counted.
+        {
+            const auto path = seenStop(3);
+            unseen(15, 20); run(0, 5, true, false, 100);
+            const double miles = serverMeters(g_disk.files[path]), parkedLat = gLat;
+            for (int i = 0; i < 40 && gState != IDLE; ++i) {
+                gLat = parkedLat + (i % 2 ? -9.0 : 0.0) / 111320.0;
+                run(3.0f, 4, true, false, 600);
+                gLat = parkedLat;
+                run(0, 4, true, false, 600);
+            }
+            CHECK(closed(path) && serverMeters(g_disk.files[path]) == miles, "wander at the new stop adds nothing");
+        }
+
+        // The #909 grace: parked fixes that start just before the deadline finish after it.
+        {
+            const auto path = seenStop(284);                    // 0-283 s
+            unseen(15, 14);                                     // 284-297 s
+            run(0, 4, true, false, 100);                        // 298-301 s
+            CHECK(gState == COOLDOWN && marks(path) == 0, "a leg that ends before the deadline is still open after it");
+            run(0, 1, true, false, 100);
+            CHECK(gState == COOLDOWN && marks(path) == 1 && isWhole(path) && gCoolT0 == coolT0 + 298000,
+                  "the fifth parked fix counts it inside the grace");
+        }
+
+        // A size split on the marked point leaves it in the closed piece.
+        {
+            const auto path = seenStop(3);
+            unseen(15, 20); run(0, 4, true, false, 100);
+            gTripBytes = TRIP_SPLIT_BYTES;
+            run(0, 1, true, false, 100);
+            const std::string next = gTripPath;
+            CHECK(next != path && gState == COOLDOWN && marks(path) == 1 && isWhole(path) &&
+                  marks(next) == 0 && serverMeters(g_disk.files[next]) == 0 && gTripMeters == 0,
+                  "a size split on the marked point keeps the leg in the first piece");
         }
     }
 

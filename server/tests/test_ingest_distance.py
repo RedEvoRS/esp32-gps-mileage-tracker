@@ -23,7 +23,9 @@ _spec = importlib.util.spec_from_file_location("ingest", SERVER / "mileage-inges
 ing = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ing)
 
-from common.trip_summary import METERS_PER_MILE, MPS_TO_MPH, SUMMARY_VERSION, _haversine_m
+from common.trip_summary import (
+    ARRIVED, METERS_PER_MILE, MPS_TO_MPH, SUMMARY_VERSION, _haversine_m, distance_sides,
+)
 
 LAT0, LON0 = 37.0, -122.0
 # Degrees per metre on the same 6371 km sphere the haversine uses, so a
@@ -33,8 +35,8 @@ M_LON = M_LAT / math.cos(math.radians(LAT0))
 T0 = datetime(2026, 4, 14, 14, 30, 0, tzinfo=timezone.utc)
 
 
-def pt(north_m, east_m, t, speed=None, hdop=0.9):
-    return {"n": north_m, "e": east_m, "t": t, "speed": speed, "hdop": hdop}
+def pt(north_m, east_m, t, speed=None, hdop=0.9, kind=None):
+    return {"n": north_m, "e": east_m, "t": t, "speed": speed, "hdop": hdop, "type": kind}
 
 
 def gpx(segments, version="1.0"):
@@ -50,6 +52,8 @@ def gpx(segments, version="1.0"):
                 s += f"<time>{(T0 + timedelta(seconds=p['t'])).strftime('%Y-%m-%dT%H:%M:%SZ')}</time>"
             if p["speed"] is not None:
                 s += f"<speed>{p['speed']:.2f}</speed>"
+            if p["type"] is not None:
+                s += f"<type>{p['type']}</type>"
             if p["hdop"] is not None:
                 s += f"<hdop>{p['hdop']:.1f}</hdop>"
             out.append(s + "</trkpt>")
@@ -196,6 +200,61 @@ class DistanceModel(unittest.TestCase):
         self.assertIn(b"gpxtpx:speed", doc)
         s = ing.summarize(ing.parse_gpx(doc))
         self.assertGreater(s["max_speed_mph"], 23)
+
+
+class UnseenLeg(unittest.TestCase):
+    """#923: 900 m, a 10 s stop, a 300 m leg GPS missed, then parked fixes."""
+
+    def track(self, kind=ARRIVED, marked=4, leg_m=300, leg_s=20, parked_fixes=30, **changes):
+        first = [pt(0, 0, 0, 15.0)] + drive(0, 0, 60, 15.0) + [pt(900, 0, 61 + i, 0.0) for i in range(10)]
+        second = [pt(900 + leg_m, 0, 71 + leg_s + i, 0.0) for i in range(parked_fixes)]
+        second[marked] |= {"type": kind, **changes}
+        return [first, second]
+
+    def test_marked_leg_counts_and_unmarked_does_not(self):
+        self.assertAlmostEqual(meters(summary(self.track())), 1200, delta=1)
+        for kind in (None, "", "Arrived", "stop"):  # only the firmware's exact mark
+            with self.subTest(kind=kind):
+                self.assertAlmostEqual(meters(summary(self.track(kind))), 900, delta=1)
+
+    def test_leg_counts_with_or_without_a_track_break(self):
+        a, b = self.track()
+        self.assertAlmostEqual(meters(summary([a + b])), 1200, delta=1)
+
+    def test_trip_ends_at_the_arrival(self):
+        s = summary(self.track())
+        self.assertEqual(s["end_time"], (T0 + timedelta(seconds=95)).isoformat())
+        self.assertEqual(s["duration_seconds"], 95)
+        self.assertAlmostEqual(s["avg_speed_mph"], 1200 / 95 * MPS_TO_MPH, delta=0.2)
+        self.assertAlmostEqual(s["max_speed_mph"], 15 * MPS_TO_MPH, delta=0.2)
+        unmarked = summary(self.track(None))
+        self.assertEqual(unmarked["duration_seconds"], 60)
+
+    def test_mark_on_a_skipped_fix_moves_to_the_next(self):
+        self.assertAlmostEqual(meters(summary(self.track(hdop=9.9))), 1200, delta=1)
+
+    def test_implausible_or_untimed_leg_is_not_counted(self):
+        self.assertAlmostEqual(meters(summary(self.track(leg_m=9000))), 900, delta=1)
+        self.assertAlmostEqual(meters(summary(self.track(t=None))), 900, delta=1)
+
+    def test_mark_on_the_drive_off_counts_the_leg_once(self):
+        # A brief stop at 1200 m, then driving on: the mark is on the first moving fix.
+        a, b = self.track(None, parked_fixes=5)
+        on = drive(1200, 95, 20, 15.0)
+        on[0] |= {"type": ARRIVED}
+        self.assertAlmostEqual(meters(summary([a, b + on])), 1500, delta=1)
+
+    def test_mark_on_the_first_point_adds_nothing(self):
+        self.assertEqual(meters(summary([[pt(0, 0, 0, 0.0, kind=ARRIVED), pt(1, 0, 1, 0.0)]])), 0)
+
+    def test_year_split_uses_the_same_leg(self):
+        parsed = ing.parse_gpx(gpx(self.track()))
+        total = meters(ing.summarize(parsed))
+        for second in (30, 65, 80, 94, 200):
+            before, after = distance_sides(parsed, T0 + timedelta(seconds=second))
+            self.assertAlmostEqual(before + after, total, delta=1)
+        before, after = distance_sides(parsed, T0 + timedelta(seconds=77.5))  # halfway
+        self.assertAlmostEqual(after, 150, delta=1)
 
 
 class UploadEndToEnd(unittest.TestCase):

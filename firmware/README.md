@@ -1161,7 +1161,9 @@ How it behaves once flashed:
   consecutive) and a trusted moving fix at least 30 m from where the car
   stopped. If the car parks before that, five trusted stopped fixes at least
   30 m away save the held fixes instead, and a new five-minute cooldown starts
-  there. The five-minute deadline keeps running, except that a pull-away
+  there. The same five fixes also save a drive between two stops that GPS missed
+  completely: the tracker marks the arrival in the GPX, and the server (v1.36 or
+  later) counts a straight line between the stops. The five-minute deadline keeps running, except that a pull-away
   already under way may confirm up to 20 s past it (see `DESIGN.md`). Held
   fixes are then written from where
   the car pulled away; earlier held fixes that never got 20.4 m from the stop
