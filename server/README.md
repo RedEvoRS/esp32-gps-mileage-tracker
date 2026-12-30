@@ -1534,7 +1534,8 @@ other values prevent startup). This is intended for a self-hosted provider:
 with a third-party provider every trip opened sends its uncached endpoints
 unless you turn automatic lookup off. When this setting is enabled and address
 lookup is configured, an **Auto lookup: On/Off** switch appears between
-**Previous** and **Next**, immediately left of **Next**. It starts **On** and
+**Previous** and **Next**, immediately left of **Next** (on phones, the lookup
+switches go on their own line below). It starts **On** and
 remembers your choice in this browser. Turning it **Off** stops new automatic
 lookups; requests already running or waiting may finish. The manual lookup
 buttons appear immediately when Off. While On they are hidden; a failed
@@ -1645,8 +1646,10 @@ at the first answer:
    **Outside lookup** in this browser. If **Auto lookup** is shown, both must be
    on.
 
-It lists up to eight businesses within 400 meters (about a quarter mile) and
-the nearest address. Click one to fill Destination, then **Save**. Nothing is
+It lists the four closest businesses and the nearest address, with **Show more**
+for up to eight businesses within 400 meters (about a quarter mile). Click one to
+fill Destination, then **Save**. The list folds to your choice; **Pick another**
+opens it again. Nothing is
 filled in or saved for you, because the nearest business is often not the one
 you visited. The data is [Overture Maps](https://docs.overturemaps.org/attribution/)
 open data: it can be out of date, and rural areas can be thin.

@@ -13,10 +13,11 @@ class Element {
   addEventListener(type, fn) { this.handlers[type] = fn; }
   append(...items) { this.children.push(...items); }
   click() { return this.handlers.click(); }
+  focus() { Element.focused = this; }
 }
 
 function setup({end = 'empty', automatic = 'true', storage = {}, blocked = false} = {}) {
-  const parts = {status: new Element(), choices: new Element(), button: new Element(), credit: new Element()};
+  const parts = {status: new Element(), choices: new Element(), button: new Element(), credit: new Element(), more: new Element()};
   const root = {dataset: {url: '/nearby', csrf: 'token', end, automatic},
     querySelector(s) { return parts[s.match(/data-nearby-(\w+)/)[1]]; }};
   const outside = new Element();
@@ -96,6 +97,39 @@ async function run() {
   assert.equal(clicked.calls.at(-1).mode, 'manual', 'a click needs no switch');
 
   assert.equal(setup({storage: ON}).calls[0].mode, 'auto');
+  // A long list starts short, opens on request and folds to the choice.
+  const many = count => ({state: 'ready', address: READY.address,
+    places: Array.from({length: count}, (_, i) => ({name: 'Shop ' + (i + 1), address: '', meters: 10 * (i + 1)}))});
+  const list = setup({storage: ON});
+  await list.reply(many(8));
+  const seen = p => p.choices.children.filter(c => !c.hidden).map(c => c.children[0].children[0].textContent);
+  const nearestRow = 'Just the nearest address';
+  // The page hides rows with the attribute, so an unset one counts as shown.
+  assert.deepEqual(seen(list), ['Shop 1', 'Shop 2', 'Shop 3', 'Shop 4', nearestRow]);
+  assert.equal(list.more.textContent, 'Show 4 more');
+  assert.equal(list.more.hidden, false);
+  list.choices.children[1].click();
+  assert.deepEqual(seen(list), ['Shop 2']);
+  assert.equal(list.destination.value, 'Shop 2');
+  assert.match(list.status.textContent, /Filled in above/);
+  assert.equal(list.more.textContent, 'Pick another');
+  list.more.click();
+  assert.equal(seen(list).length, 5, 'back to the short list');
+  assert.equal(Element.focused, list.choices.children[1]);
+  assert.equal(list.destination.value, 'Shop 2', 'the choice stays until another is picked');
+  list.more.click();
+  assert.equal(seen(list).length, 9);
+  assert.equal(list.more.hidden, true);
+  assert.equal(Element.focused, list.choices.children[4]);
+  list.choices.children[7].click();
+  assert.deepEqual(seen(list), ['Shop 8']);
+  list.more.click();
+  assert.equal(seen(list).length, 9, 'an opened list stays open');
+  const five = setup({storage: ON});
+  await five.reply(many(5));
+  assert.equal(seen(five).length, 6, 'no button to hide a single row');
+  assert.equal(five.more.hidden, true);
+
   assert.equal(setup({storage: {...ON, 'viewer-auto-lookup': 'off'}}).calls[0].mode, 'local', 'both switches are needed');
   assert.equal(setup({blocked: true}).calls[0].mode, 'local', 'blocked storage means off');
 

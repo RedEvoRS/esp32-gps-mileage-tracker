@@ -32,6 +32,7 @@
   const list = root.querySelector('[data-nearby-choices]');
   const button = root.querySelector('[data-nearby-button]');
   const credit = root.querySelector('[data-nearby-credit]');
+  const more = root.querySelector('[data-nearby-more]');
   const destination = document.getElementById('destination');
   const FAILED = 'Nearby lookup failed. Check your session and try again.';
   const POLL_MS = 1500;
@@ -39,16 +40,38 @@
   let end = root.dataset.end;
   let busy = false;
   let shown = false;
+  // Save sits under the list, so keep the list short.
+  const FEW = 4;
+  const rows = [];
+  let expanded = false;
+  let picked = null;
+  function layout() {
+    // One extra row takes no more room than the button that would hide it.
+    const extra = rows.filter(row => row.extra);
+    const short = !expanded && extra.length > 1;
+    rows.forEach(row => { row.button.hidden = picked ? row !== picked : short && row.extra; });
+    more.hidden = picked ? rows.length < 2 : !short;
+    more.textContent = picked ? 'Pick another' : 'Show ' + extra.length + ' more';
+    status.textContent = picked ? 'Filled in above. Check it, then Save.' : 'New place. Pick one, or type it in:';
+  }
+  more.addEventListener('click', () => {
+    const next = picked || rows.find(row => row.extra);
+    if (picked) picked = null;
+    else expanded = true;
+    layout();
+    next.button.focus();    // the button that had the focus may be gone
+  });
 
   function feet(meters) {
     return Math.max(10, Math.round(meters * 0.328084) * 10) + ' ft';
   }
-  function choice(title, detail, meters, value) {
+  function choice(title, detail, meters, value, extra) {
     const row = document.createElement('button');
     const text = document.createElement('span');
     const name = document.createElement('b');
     const small = document.createElement('small');
     const away = document.createElement('i');
+    const entry = {button: row, extra};
     row.type = 'button';
     name.textContent = title;
     small.textContent = detail;
@@ -58,19 +81,21 @@
     row.addEventListener('click', () => {
       destination.value = value;
       destination.dispatchEvent(new Event('input'));
-      Array.from(list.children).forEach(other => other.setAttribute('aria-pressed', String(other === row)));
+      rows.forEach(other => other.button.setAttribute('aria-pressed', String(other === entry)));
+      picked = entry;
+      layout();
     });
+    rows.push(entry);
     list.append(row);
   }
   function show(data) {
     shown = true;
-    list.textContent = '';
-    data.places.forEach(place => choice(place.name, place.address, place.meters,
-      [place.name, place.address].filter(Boolean).join(', ')));
-    if (data.address) choice('Just the nearest address', data.address.address, data.address.meters, data.address.address);
-    const any = list.children.length > 0;
-    status.textContent = any ? 'New place. Pick one, or type it in:' : 'Nothing mapped close by. Type the place in.';
-    credit.hidden = !any;
+    data.places.forEach((place, index) => choice(place.name, place.address, place.meters,
+      [place.name, place.address].filter(Boolean).join(', '), index >= FEW));
+    if (data.address) choice('Just the nearest address', data.address.address, data.address.meters, data.address.address, false);
+    if (rows.length) layout();
+    else status.textContent = 'Nothing mapped close by. Type the place in.';
+    credit.hidden = !rows.length;
     button.hidden = true;
   }
   function offer(message) {

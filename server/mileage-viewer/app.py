@@ -2835,6 +2835,12 @@ BASE_CSS = THEME_CSS + """
   .end-suggestion .btn { padding: 4px 10px; flex: none; white-space: nowrap; }
   .to-finish { align-self: center; font-weight: 600; }
   .to-finish a { color: var(--text); }
+  @media (max-width: 599px) {
+    /* Moving between trips on the first line, the lookup switches on the next. */
+    .trip-nav .to-finish { order: 1; }
+    .trip-nav::after { content: ""; order: 2; flex-basis: 100%; margin-top: -10px; }
+    .trip-nav .auto-lookup { order: 3; }
+  }
   .place-source { margin: 6px 0 0; font-size: 13px; overflow-wrap: anywhere; }
   .place-source b { color: var(--auto-on-text); }
   .place-source:empty { display: none; }
@@ -2843,6 +2849,7 @@ BASE_CSS = THEME_CSS + """
   .place-choices button { display: flex; justify-content: space-between; align-items: center; gap: 10px;
     padding: 7px 10px; border: 1px solid var(--input-border); border-radius: 6px; background: var(--input-bg);
     color: var(--input-text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+  .place-choices button[hidden] { display: none; }
   .place-choices button:hover { background: var(--row-hover-bg); }
   .place-choices button[aria-pressed="true"] { outline: 2px solid var(--auto-on-text); outline-offset: -2px; }
   .place-choices button:focus-visible, .link-button:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
@@ -3268,6 +3275,7 @@ TRIP_HTML = """
       data-end="{% if not geocoder_enabled or places.get('end') == '' %}empty{% elif places.get('end') %}found{% else %}waiting{% endif %}">
       <p class="place-source" role="status" data-nearby-status></p>
       <div class="place-choices" data-nearby-choices></div>
+      <button type="button" class="link-button" data-nearby-more hidden></button>
       <button type="button" class="link-button" data-nearby-button hidden>Look nearby outside</button>
       <p class="muted nearby-credit" data-nearby-credit hidden>Nearby data:
         <a href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noopener noreferrer">© Overture Maps Foundation and its sources</a>. It can be wrong or out of date.</p>
