@@ -713,6 +713,9 @@ production.
 3. Create `viewer.env` from `viewer.env.example` (`chmod 600 viewer.env`) with
    a viewer admin login, single-quoted password hash and `VIEWER_SECRET_KEY`,
    following [Viewer Login](#viewer-login).
+   Don't reuse production's password or secret key. If you copy production's
+   `annotations.db` for a test, delete the rows in its `users` table first: they
+   are its everyday logins.
 
 4. Build and start only the two default services (do not pass `--profile`):
 
