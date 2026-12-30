@@ -50,7 +50,11 @@ class Geocoder:
     CLEANUP_BUDGET = 1
     LEASE_MARGIN = 5
     # Bump when the label format changes so older cached labels are not served.
-    LABEL_FORMAT = 2
+    LABEL_FORMAT = 3
+    # An address made of only these names an area, not a place anyone drove to.
+    AREAS = {"country", "country_code", "state", "state_district", "region", "county", "postcode",
+             "municipality", "city", "town", "village", "hamlet", "borough", "city_district",
+             "district", "subdivision", "suburb", "quarter", "neighbourhood", "city_block", "locality"}
 
     @property
     def LEASE(self):
@@ -78,6 +82,13 @@ class Geocoder:
     @property
     def enabled(self):
         return bool(self.url)
+
+    @property
+    def outside(self):
+        """Whether lookups leave the home network (a third-party provider)."""
+        from common.settings import geocoder_public_host
+
+        return self.enabled and geocoder_public_host(self.url)
 
     @staticmethod
     def init_schema(conn):
@@ -289,6 +300,9 @@ class Geocoder:
                 return ""
             if response.code != 200:
                 raise ValueError("unexpected status")
+            if self._names_only_an_area(data):
+                # Outside its map a provider may still know the country or town.
+                return ""
             label = self._format_label(data)
             if ("error" in data or not isinstance(label, str) or not label.strip()
                     or len(label) > self.MAX_LABEL
@@ -297,6 +311,16 @@ class Geocoder:
             return label.strip()
         except (OSError, URLError, HTTPException, ValueError, UnicodeError, RecursionError):
             raise GeocodeError("The address provider is unavailable. Try again later.") from None
+
+    @classmethod
+    def _names_only_an_area(cls, data):
+        address = data.get("address")
+        if (not isinstance(address, dict) or not address or "error" in data
+                or not all(key in cls.AREAS or key.startswith("ISO3166-2") for key in address)):
+            return False
+        # The matched object's own name: a business can come with only its town.
+        name = data.get("name") or data.get("display_name")
+        return not name or isinstance(name, str) and name.split(",")[0].strip() in address.values()
 
     @staticmethod
     def _format_label(data):

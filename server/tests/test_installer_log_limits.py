@@ -34,7 +34,7 @@ docker() {
     esac
 }
 compose() {
-    [[ $* == '--profile monitor --profile ntfy ps -a -q '* ]] || return 92
+    [[ $* == '--profile monitor --profile ntfy --profile places ps -a -q '* ]] || return 92
     if [[ $OPTIONALS == yes ]]; then printf 'cid-%s\n' "${!#}"; fi
 }
 verify_log_limits
@@ -65,18 +65,18 @@ class InstallerLogLimits(unittest.TestCase):
             self.assertIn("FAILURES=0", result.stdout)
             return result.stdout, calls.read_text()
 
-    def test_all_four_running_services_have_limits_on_both_platforms(self):
+    def test_all_five_running_services_have_limits_on_both_platforms(self):
         for platform in ("debian", "unraid"):
             with self.subTest(platform=platform):
                 out, calls = self.run_check(platform)
                 self.assertIn("WARNINGS=0", out)
-                self.assertEqual(out.count("logs are limited to three 10 MB files"), 4)
+                self.assertEqual(out.count("logs are limited to three 10 MB files"), 5)
                 self.assertIn("LogConfig}} cid-mileage-monitor", calls)
                 self.assertIn("LogConfig}} cid-ntfy", calls)
 
     def test_unlimited_or_different_settings_warn_with_recreation_fix(self):
         for platform in ("debian", "unraid"):
-            for service in ("mileage-ingest", "mileage-viewer", "mileage-monitor", "ntfy"):
+            for service in ("mileage-ingest", "mileage-viewer", "mileage-monitor", "ntfy", "mileage-places"):
                 for config in ('{"Type":"json-file","Config":{}}',
                                '{"Type":"json-file","Config":{"max-size":"10m"}}',
                                '{"Type":"json-file","Config":{"max-size":"20m","max-file":"3"}}',

@@ -4,7 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../mileage-viewer/static/endpoint-places.js'), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
-function setup({auto = false, cached = [], endpoints = ['start', 'end'], storage = new Map(), throws = [], value = 'Unsaved edit', autofill = true} = {}) {
+function setup({auto = false, cached = [], endpoints = ['start', 'end'], storage = new Map(), throws = [], value = 'Unsaved edit', autofill = true, nearby = false} = {}) {
   const autoSwitch = {hidden: true, attributes: {}, textContent: '',
     setAttribute(k, v) { this.attributes[k] = v; }, addEventListener(_, fn) { this.click = fn; }};
   const autoStatus = {textContent: ''};
@@ -14,7 +14,7 @@ function setup({auto = false, cached = [], endpoints = ['start', 'end'], storage
     removeItem(k) { if (throws.includes('remove')) throw Error('blocked'); storage.delete(k); },
   };
   const destination = {value, dataset: autofill ? {autofill: 'true'} : {}, focus() { this.focused = true; }, addEventListener(_, fn) { this.input = fn; },
-    type(text) { this.value = text; this.input(); }};
+    type(text) { this.value = text; this.input(); }, dispatchEvent() { this.input(); }};
   const note = {hidden: true};
   const useEnd = {disabled: !cached.includes('end'), addEventListener(_, fn) { this.click = fn; }};
   const suggestion = {textContent: ''};
@@ -28,17 +28,20 @@ function setup({auto = false, cached = [], endpoints = ['start', 'end'], storage
   });
   const calls = [];
   const timers = [];
+  const events = [];
   vm.runInNewContext(source, {setTimeout(fn, delay) { timers.push({fn, delay}); }, localStorage, document: {
-    currentScript: {dataset: auto ? {autoLookup: 'true'} : {}},
-    getElementById(id) { return {'end-suggestion': suggestion, 'auto-lookup': auto ? autoSwitch : null, 'use-end-place': useEnd, 'lookup-both-places': endpoints.length === 2 ? both : null, destination, 'destination-autofill': note}[id]; },
+    dispatchEvent(event) { events.push(event); },
+    currentScript: {dataset: {...(auto ? {autoLookup: 'true'} : {}), ...(nearby ? {autoSwitch: 'true'} : {})}},
+    getElementById(id) { return {'end-suggestion': suggestion, 'auto-lookup': auto || nearby ? autoSwitch : null, 'use-end-place': useEnd, 'lookup-both-places': endpoints.length === 2 ? both : null, destination, 'destination-autofill': note}[id]; },
     querySelector(selector) { return selector === '[data-auto-lookup-status]' ? autoStatus : labels.end; }, querySelectorAll() { return forms; }},
-    FormData: class {constructor(form) { this.form = form; }},
+    Event: class {}, CustomEvent: class {constructor(type, {detail}) { this.type = type; this.detail = detail; }},
+    FormData: class {constructor(form) { this.form = form; } append(k, v) { this[k] = v; }},
     fetch(url, options) { return new Promise(resolve => calls.push({url, options, resolve})); }});
   async function respond(index, data, ok = true, status = ok ? 200 : 503) {
     calls[index].resolve({ok, status, async json() { if (data === null) throw Error('not JSON'); return data; }});
     await tick();
   }
-  return {timers, note, suggestion, autoSwitch, autoStatus, storage, forms, labels, both, calls, destination, useEnd, respond,
+  return {events, timers, note, suggestion, autoSwitch, autoStatus, storage, forms, labels, both, calls, destination, useEnd, respond,
     submit(index) { return forms[index].submit({preventDefault() {}}); }};
 }
 async function run() {
@@ -54,6 +57,28 @@ async function run() {
     assert.equal(alias.calls.length, 1, '409 is not retried');
     assert.equal(alias.timers.length, 0);
   }
+  // What Nearby places and the server's saved-trip rule rely on.
+  const ends = m => m.events.filter(e => e.type === 'end-place').map(e => e.detail);
+  const marked = setup({auto: true, endpoints: ['end'], value: ''});
+  assert.equal(marked.calls[0].options.body.auto, '1', 'an automatic lookup says so');
+  await marked.respond(0, {error: 'Busy'}, false);
+  assert.deepEqual(ends(marked), [], 'a failed lookup is not an empty one');
+  marked.submit(0);
+  assert.equal(marked.calls[1].options.body.auto, undefined, 'a click does not');
+  await marked.respond(1, {label: ''});
+  assert.deepEqual(ends(marked), ['empty']);
+  const answered = setup({endpoints: ['start', 'end']});
+  answered.submit(0); await answered.respond(0, {label: ''});
+  assert.deepEqual(ends(answered), [], 'only the end counts');
+  answered.submit(1); await answered.respond(1, {label: '100 Example St'});
+  assert.deepEqual(ends(answered), ['found']);
+  const only = setup({nearby: true});
+  assert.equal(only.autoSwitch.hidden, false, 'Nearby places alone still shows the switch');
+  assert.equal(only.calls.length, 0);
+  only.autoSwitch.click();
+  assert.deepEqual(only.events.filter(e => e.type === 'auto-lookup').map(e => e.detail).at(-1), false);
+  assert.equal(setup().autoSwitch.hidden, true);
+
   const s = setup();
   assert.equal(s.calls.length, 0);
   assert.ok(s.forms.every(f => !f.querySelector().disabled));

@@ -49,7 +49,7 @@ class TileSettingsTests(unittest.TestCase):
 
     def test_compose_passes_settings_only_to_viewer(self):
         compose = (roles.SERVER / "docker-compose.yml").read_text()
-        viewer = compose.split("  mileage-viewer:", 1)[1].split("  mileage-monitor:", 1)[0]
+        viewer = compose.split("  mileage-viewer:", 1)[1].split("  mileage-places:", 1)[0]
         for key in ("MAP_TILE_URL", "MAP_TILE_ATTRIBUTION"):
             self.assertEqual(compose.count("${" + key + ":-}"), 1)
             self.assertIn("${" + key + ":-}", viewer)

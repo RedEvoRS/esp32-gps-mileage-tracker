@@ -399,6 +399,27 @@ class EndpointPlaceTests(unittest.TestCase):
             self.clear_cache()
             self.assertEqual(self.post().status_code, 503)
 
+    def test_an_answer_naming_only_an_area_is_no_address(self):
+        region = {"country": "United States", "country_code": "us", "state": "Arizona", "county": "Example County",
+                  "postcode": "86000", "ISO3166-2-lvl4": "US-AZ"}
+        self.assertEqual(self.label_for({"display_name": "Arizona, United States", "address": region}), "")
+        self.assertEqual(self.label_for({"display_name": "Example Park, Arizona",
+                                         "address": {**region, "leisure": "Example Park"}}), "Example Park, Arizona")
+        town = {**region, "city": "Sampletown"}
+        shown = "Sampletown, Example County, Arizona, 86000, United States"
+        self.assertEqual(self.label_for({"name": "Sampletown", "display_name": shown, "address": town}), "")
+        self.assertEqual(self.label_for({"display_name": shown, "address": town}), "")
+        self.assertEqual(self.label_for({"name": "Sample Heights", "display_name": "Sample Heights, " + shown,
+                                         "address": {**town, "suburb": "Sample Heights"}}), "")
+        self.assertEqual(self.label_for({"address": town}), "")
+        for kind in ("locality", "city_block"):
+            self.assertEqual(self.label_for({"name": "Example Heights", "display_name": "Example Heights, " + shown,
+                                             "address": {**town, kind: "Example Heights"}}), "")
+        self.assertEqual(self.label_for({"name": "Example Diner", "address": town}),
+                         "Example Diner, Sampletown, AZ 86000")
+        self.assertEqual(self.label_for({"address": {**town, "road": "Example Road"}}),
+                         "Example Road, Sampletown, AZ 86000")
+
     def test_cache_key_includes_label_format(self):
         geocoder = self.viewer.GEOCODER
         old = hashlib.sha256(f"{geocoder.url}\n2.0\n4.0".encode()).hexdigest()

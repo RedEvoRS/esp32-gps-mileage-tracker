@@ -84,6 +84,7 @@ class ViewerRolesTests(unittest.TestCase):
             'trip_gpx': ('/gpx/2026-01/drive', 'GET', 200),
             'annotate': ('/trip/2026-01/drive/annotate', 'POST', 302),
             'lookup_place': ('/trip/2026-01/drive/lookup-place', 'POST', 400),
+            'nearby_places': ('/trip/2026-01/drive/nearby-places', 'POST', 400),
             'merge_trip': ('/trip/2026-01/drive/merge', 'POST', 409),
             'split_trip': ('/trip/2026-01/drive/split', 'POST', 400),
             'undo_unused_merge': ('/admin/unused-merge/2026-01/merge-example/undo', 'POST', 400),

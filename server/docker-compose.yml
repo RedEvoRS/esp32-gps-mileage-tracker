@@ -9,6 +9,7 @@
 # Optional profiles:
 #   mileage-monitor (port 8093) provides /metrics when enabled; no third-party deps.
 #   ntfy            (port 8092) self-hosted phone notifications.
+#   mileage-places  (no port) optional nearby places from Overture Maps.
 #
 # install.sh sets all of this up and checks it. By hand, before first run
 # (README.md in this folder and DEPLOY_DEBIAN.md have the details):
@@ -125,6 +126,8 @@ services:
       # Empty/unset keeps OSM; use none to draw the track without base tiles.
       - MAP_TILE_URL=${MAP_TILE_URL:-}
       - MAP_TILE_ATTRIBUTION=${MAP_TILE_ATTRIBUTION:-}
+      # none, amazon or microsoft; the mileage-places service gets the same value.
+      - NEARBY_PLACES=${NEARBY_PLACES:-none}
       # Timezone all trip times are displayed and exported in, from .env
       # (see the note on the ingest service).
       - DISPLAY_TZ=${DISPLAY_TZ:-}
@@ -137,6 +140,30 @@ services:
 
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8091/health').read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Opt in with --profile places; install.sh asks. Only the viewer uses it, over
+  # the Compose network, so it publishes no port. It holds no credentials and
+  # can't see trips. It reads public map files from the one chosen host.
+  mileage-places:
+    logging: *bounded-logs
+    profiles: ["places"]
+    build:
+      context: .
+      dockerfile: mileage-places/Dockerfile
+      args:
+        SERVER_VERSION: ${SERVER_VERSION:-unversioned}
+    restart: ${RESTART_POLICY:-unless-stopped}
+    volumes:
+      - places-cache:/cache
+    environment:
+      - NEARBY_PLACES=${NEARBY_PLACES:-none}
+      - TZ=${DISPLAY_TZ:-UTC}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health').read()"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -194,5 +221,6 @@ services:
 volumes:
   ingest-settings:
   viewer-db:
+  places-cache:
   monitor-state:
   ntfy-state:

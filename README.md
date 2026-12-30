@@ -41,7 +41,7 @@ contact services outside it:
 
 ## Where it's at
 
-**Current versions:** firmware **v1.16** · server **v1.34**
+**Current versions:** firmware **v1.16** · server **v1.37**
 
 The tracker and server have been in daily use since **v1.00**. The firmware side is mostly completed and most of the work now is going into the server side of things. Later fixes
 are listed on the
@@ -112,19 +112,23 @@ as in the screenshot at the top of this page.
 
 Going through a week of trips takes a few clicks per trip:
 
-1. **Open a trip.** If place lookup is set up with **Auto lookup** on, the
+1. **Open a trip.** If an earlier trip you saved ended there, its Destination
+   is already filled in. If place lookup is set up with **Auto lookup** on, the
    start and end places are looked up as the page opens, and an empty
    Destination is filled with the end place. Nothing is saved until you
    press Save.
 2. **Pick a purpose:** Business, Personal or Other, one click each.
-3. **Check the Destination, add a note if you want one, and Save.**
-4. **Next** goes to the next trip down the list, without going back to it.
+3. **Check the Destination** and add a note if you want one.
+4. **Save & next unfinished** saves and opens the next trip nobody has saved
+   yet, without going back to the list.
 
 Place lookup is optional and off until you configure it; see
 [place suggestions](server/README.md#endpoint-place-suggestions). With your
 own Nominatim server on your network, lookups take a fraction of a second.
 A third-party provider usually allows only about one request per second, so
-expect a short wait on each trip.
+expect a short wait on each trip. For trips outside your address server's map,
+[nearby places](server/README.md#nearby-places) can list businesses and
+addresses near the stop from open map data. It's off unless you turn it on.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/viewer-trip-phone-dark.png">

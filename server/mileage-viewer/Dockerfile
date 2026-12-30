@@ -9,7 +9,7 @@ RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 
 COPY mileage-viewer/app.py /app/
 COPY mileage-viewer/geocoding.py mileage-viewer/trip_merges.py mileage-viewer/trip_log.py mileage-viewer/users.py mileage-viewer/manage_users.py /app/
-COPY mileage-viewer/diagnostics_settings.py /app/
+COPY mileage-viewer/diagnostics_settings.py mileage-viewer/known_places.py mileage-viewer/nearby.py /app/
 COPY mileage-viewer/static/ /app/static/
 COPY common/ /app/common/
 ENV PYTHONPATH=/app

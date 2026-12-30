@@ -154,6 +154,7 @@ concerns handled by `mileage-viewer`, which reads these files independently.
     ├── viewer.env.example     # Template for viewer.env
     ├── viewer.env             # The admin login (created by you or install.sh, never committed)
     ├── monitor.env.example    # Disabled defaults; template for private monitor.env
+    ├── mileage-places/        # Optional nearby places helper (places.py + Dockerfile, DuckDB)
     ├── mileage-monitor/       # monitor.py, gelf.py, prometheus.py, loki.py + Dockerfile; stdlib only
     ├── grafana/               # Importable Prometheus/Grafana/Loki starter files; no bundled services
     ├── ntfy/server.yml        # Optional ntfy deny-all config; no credentials
@@ -189,6 +190,8 @@ concerns handled by `mileage-viewer`, which reads these files independently.
         ├── trip_log.py        # Trip removal, change history and tax-year records
         ├── trip_merges.py     # Merging recordings from one drive
         ├── geocoding.py       # Optional place lookup
+        ├── known_places.py    # Destinations saved on earlier trips that ended close by
+        ├── nearby.py          # Client for the optional mileage-places helper
         └── static/            # Leaflet and its GPX plugin, bundled
 
 ## Optional diagnostics notifications
@@ -414,7 +417,7 @@ checking, so rebuilding does not silently pick up new Python packages. The
 Python base image and operating-system packages are updated separately.
 
 Edit direct pins in the `.in` files when needed, keeping shared pins in step.
-From the repository root, regenerate **both** locks in the runtime's Linux
+From the repository root, regenerate **all** locks in the runtime's Linux
 Python 3.12 environment (never resolve them with Windows Python):
 
 ```bash
@@ -427,7 +430,7 @@ In PowerShell, use `src=${PWD}` instead of `src=$(pwd)` in the mount argument.
 The helper installs `pip==25.2` and `pip-tools==7.5.3` in the throwaway container,
 then runs `pip-compile --upgrade --generate-hashes --resolver=backtracking
 --strip-extras --no-emit-index-url --no-emit-trusted-host
---output-file=requirements.txt requirements.in` in ingest first, then viewer.
+--output-file=requirements.txt requirements.in` in ingest first, then viewer, then places.
 The viewer command also adds `--constraint ../mileage-ingest/requirements.txt`
 to keep shared packages at the ingest lock's versions. This constraint stays
 in the helper, leaving Dependabot free to update each input/lock pair. Hashes include
@@ -435,20 +438,20 @@ all published wheels and source archives, including Linux amd64 and arm64 wheels
 The inputs and helper ship in releases for maintainers; only the compiled locks
 are needed in image build contexts or by `install.sh`.
 
-Review both lock diffs, build both images on amd64 and arm64, and run the server
+Review the lock diffs, build the images on amd64 and arm64, and run the server
 suite using the locks together:
 
 ```bash
-python -m pip install --require-hashes -r server/mileage-ingest/requirements.txt -r server/mileage-viewer/requirements.txt
+python -m pip install --require-hashes -r server/mileage-ingest/requirements.txt -r server/mileage-viewer/requirements.txt -r server/mileage-places/requirements.txt
 python -m unittest discover -s server/tests
 ```
 
 CI checks pins, hashes, direct versions and agreement between locks without
 running the resolver. Dependabot's monthly grouped updates cover direct and
-indirect packages in both services, with a seven-day version-update cooldown.
+indirect packages in every service, with a seven-day version-update cooldown.
 Keep the standard pip-compile Python 3.12 header: Dependabot uses it to select
 Python and regenerates the hashes. If the shared-version test fails on an
-update, regenerate both locks together
+update, regenerate all locks together
 with the command above and review the resulting changes.
 
 ## First-Time Setup
@@ -663,7 +666,8 @@ Stop the service entirely:
 To update code or dependency versions, first copy the new committed source
 and its `COMMIT` using the
 [manual copy route](../DEPLOY_DEBIAN.md#manual-alternative-copy-server) (or copy
-a fresh GitHub source download). Then rebuild **on the server**, from this folder:
+a fresh GitHub source download). Then rebuild **on the server**, from this folder
+(with [nearby places](#nearby-places) on, write `docker compose --profile places`):
 
     SERVER_VERSION="$(python3 stamp_version.py)" BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker compose up -d --build
 
@@ -709,6 +713,10 @@ production.
 3. Create `viewer.env` from `viewer.env.example` (`chmod 600 viewer.env`) with
    a viewer admin login, single-quoted password hash and `VIEWER_SECRET_KEY`,
    following [Viewer Login](#viewer-login).
+   Don't reuse production's password or secret key. If you test with a copy of
+   production's `annotations.db`, delete the rows in the `users` table **in the
+   copy only**, before the test viewer starts: they are production's everyday
+   logins.
 
 4. Build and start only the two default services (do not pass `--profile`):
 
@@ -1437,6 +1445,31 @@ list's warning includes Undo so the originals can still be restored. Merge,
 Undo and annotation changes require a logged-in session and POSTs protected
 against cross-site request forgery (CSRF).
 
+### Places you've saved before
+
+When a trip nobody has saved yet ends within 100 meters (about 330 feet) of
+where an earlier trip ended, its Destination starts with the name saved on that
+trip, marked **Been here before**. This uses only your own saved trips, needs no
+setup and sends nothing anywhere. Check it, then **Save**; nothing is saved
+until you do.
+
+- If you've saved different names close by, such as two shops in one car park,
+  the page lists them, nearest first, and you pick one.
+- **Change** (or **Somewhere else**) opens the ordinary lookups instead.
+- A merged drive counts only if its destination was saved on the merged drive
+  or came from its last recording, because an earlier recording's destination
+  isn't where the drive ended.
+
+Under Destination, **Save & next unfinished** saves and opens the next trip
+that still needs saving, in the order of the trip list, starting again at the
+top. It needs a purpose; plain **Save** stays on the trip. **Skip** moves on
+without saving. The count beside **Next** shows how many are left to finish. A trip
+counts as finished once it has ever been saved, or when its year is closed.
+
+Finished trips are never looked up outside your network automatically. With a
+third-party address provider, that also covers its automatic lookups: a
+finished trip, or one that matches a place you saved, waits for a click.
+
 ### Endpoint place suggestions
 
 The installer's **Address lookup** step configures this optional feature; see
@@ -1468,7 +1501,9 @@ A business or airport name goes first when the provider returns one. Elsewhere t
 state and country are spelled out. Neighbourhood, suburb and county names are always
 left out, and so is the country for US addresses. Any part the provider doesn't
 return is skipped. If the provider returns no structured address, the viewer shows
-its `display_name` instead. After upgrading to this format, a suggestion cached in
+its `display_name` instead. An answer that names only an area, such as a neighborhood,
+town, state or country, counts as no mapped address: it doesn't say where you
+stopped. Providers often answer this way for a place outside their map. After upgrading to this format, a suggestion cached in
 the old format is looked up again the next time you click it. Destinations you
 already saved are never changed.
 
@@ -1500,7 +1535,8 @@ other values prevent startup). This is intended for a self-hosted provider:
 with a third-party provider every trip opened sends its uncached endpoints
 unless you turn automatic lookup off. When this setting is enabled and address
 lookup is configured, an **Auto lookup: On/Off** switch appears between
-**Previous** and **Next**, immediately left of **Next**. It starts **On** and
+**Previous** and **Next**, immediately left of **Next** (on phones, the lookup
+switches go on their own line below). It starts **On** and
 remembers your choice in this browser. Turning it **Off** stops new automatic
 lookups; requests already running or waiting may finish. The manual lookup
 buttons appear immediately when Off. While On they are hidden; a failed
@@ -1594,6 +1630,53 @@ An unusually long provider `Retry-After` can suspend new lookups for up to seven
 days. After fixing the provider, an administrator can stop the viewer, back up
 `annotations.db`, delete its `geocode_gate` row using SQLite, then restart to clear
 that cooldown. Do not clear the gate while a lookup is running.
+
+### Nearby places
+
+Optional, and off by default. It covers trips that end outside your address
+server's map. Turn it on in the installer's **Nearby places** step, or by hand
+([setup and privacy](../DEPLOY_DEBIAN.md#nearby-places)).
+
+The trip page looks for the end of an unfinished trip in this order and stops
+at the first answer:
+
+1. A place you've saved before.
+2. Your address lookup, if you have one.
+3. Map data already downloaded for the area.
+4. A new download, only if you click **Look nearby outside** or have turned on
+   **Outside lookup** in this browser. If **Auto lookup** is shown, both must be
+   on.
+
+It lists the four closest businesses and the nearest address, with **Show more**
+for up to eight businesses within 400 meters (about a quarter mile). Click one to
+fill Destination, then **Save**. The list folds to your choice; **Pick another**
+opens it again. Nothing is
+filled in or saved for you, because the nearest business is often not the one
+you visited. The data is [Overture Maps](https://docs.overturemaps.org/attribution/)
+open data: it can be out of date, and rural areas can be thin.
+
+A finished trip is never looked up automatically. You can still click **Look
+nearby outside** on it, except in a closed year.
+
+A small private helper, `mileage-places`, does the work. It publishes no port
+and can't see your trips, logins or settings. The viewer gives it the stop's
+position; it downloads whole map squares about a mile across from the one host
+you chose, and finds what is near the stop itself. The first lookup after each
+monthly map release takes longest, usually under a minute, because it first
+reads which file covers which region.
+
+Downloaded squares are kept in the `places-cache` volume, which shows roughly
+where you've looked. It isn't backed up, since it can be downloaded again. A
+square older than 90 days is refreshed the next time a download is allowed.
+To delete them all, run this from the server folder, then start it again with
+`docker compose --profile places up -d`:
+
+    docker compose --profile places rm -s -f mileage-places
+    docker volume rm "$(docker compose config --format json | python3 -c 'import json, sys; print(json.load(sys.stdin)["name"])')_places-cache"
+
+If a lookup fails, the page says so and offers the button again; saving and
+everything else work without it. Its log never contains a position:
+`docker compose --profile places logs mileage-places`.
 
 ## Viewer Login
 
@@ -1812,7 +1895,8 @@ time, so a password reset or account removal made later can be undone by a
 restore. Backups also preserve
 `data/diagnostics/events.db` (device history and current health) and, when its
 `monitor-state` volume exists, `/state/monitor.db` (alert delivery state and
-export cursors).
+export cursors). The `places-cache` volume of [nearby places](#nearby-places)
+isn't backed up; it's downloaded again when needed.
 
 On Debian, `backup/backup.sh` runs daily through the systemd timer in `backup/`.
 On Unraid, a persistent cron file calls `backup/scheduled.sh` as root, with

@@ -1,0 +1,2 @@
+# Direct dependencies only; regenerate the locks with update_python_dependencies.sh.
+duckdb==2.0.1

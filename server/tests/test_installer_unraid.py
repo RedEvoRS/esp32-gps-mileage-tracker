@@ -41,7 +41,7 @@ docker() {
         info) return "${DOCKER_STATUS:-0}" ;;
         'info --format {{.DockerRootDir}}') echo "$WORK/docker-storage" ;;
         *RestartPolicy*) echo "${POLICY:-always}" ;;
-        *'ps -a -q ntfy'|*'ps -a -q mileage-monitor')
+        *'ps -a -q ntfy'|*'ps -a -q mileage-monitor'|*'ps -a -q mileage-places')
             if [[ ${OPTIONAL:-no} == yes ]]; then echo optional-container; fi ;;
         'compose build') echo "BUILD_STAMP=$SERVER_VERSION" ;;
         'compose exec -T mileage-viewer printenv DISPLAY_TZ') echo UTC ;;

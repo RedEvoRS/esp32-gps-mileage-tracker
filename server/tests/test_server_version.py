@@ -283,8 +283,8 @@ class ServiceVersions(unittest.TestCase):
 class BuildVersionWiring(unittest.TestCase):
     def test_all_python_images_receive_stamp_without_git_context(self):
         compose = (SERVER / "docker-compose.yml").read_text()
-        self.assertEqual(compose.count("SERVER_VERSION: ${SERVER_VERSION:-unversioned}"), 3)
-        for name in ("mileage-ingest", "mileage-viewer", "mileage-monitor"):
+        self.assertEqual(compose.count("SERVER_VERSION: ${SERVER_VERSION:-unversioned}"), 4)
+        for name in ("mileage-ingest", "mileage-viewer", "mileage-monitor", "mileage-places"):
             dockerfile = (SERVER / name / "Dockerfile").read_text()
             self.assertIn("ARG SERVER_VERSION=unversioned\nENV SERVER_VERSION=${SERVER_VERSION}", dockerfile)
             self.assertIn("COPY common/ /app/common/", dockerfile)

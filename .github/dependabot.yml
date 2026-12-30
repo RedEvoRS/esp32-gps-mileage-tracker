@@ -14,6 +14,7 @@ updates:
     directories:
       - /server/mileage-ingest
       - /server/mileage-viewer
+      - /server/mileage-places
     schedule:
       interval: monthly
     cooldown:
@@ -43,6 +44,7 @@ updates:
     directories:
       - /server/mileage-ingest
       - /server/mileage-viewer
+      - /server/mileage-places
     schedule:
       interval: monthly
     cooldown:

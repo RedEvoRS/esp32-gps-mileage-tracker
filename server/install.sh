@@ -370,7 +370,7 @@ container_state() {
 }
 
 # The state of a Compose service's container, or missing. Services with no
-# container_name (ntfy, mileage-monitor) are called <project>-<service>-1,
+# container_name (ntfy, mileage-monitor, mileage-places) are called <project>-<service>-1,
 # so they're looked up by service. Needs the service's profile.
 service_state() {
     local id
@@ -535,9 +535,10 @@ preflight() {
     for f in VERSION stamp_version.py common/version.py common/settings.py common/retention.py common/trip_publication.py common/trip_summary.py docker-compose.yml .dockerignore .env.example viewer.env.example monitor.env.example sample.gpx \
         common/__init__.py common/diagnostics/{__init__.py,catalog.py,protocol.py,catalog.json} \
         mileage-ingest/{Dockerfile,app.py,diag_store.py,reset_high_water.py,retire_device.py,requirements.txt} \
-        mileage-viewer/{Dockerfile,app.py,geocoding.py,trip_merges.py,trip_log.py,users.py,manage_users.py,diagnostics_settings.py,requirements.txt} \
-        mileage-viewer/static/{leaflet.js,leaflet.css,gpx.js,endpoint-places.js,trip-annotation.js} \
+        mileage-viewer/{Dockerfile,app.py,geocoding.py,trip_merges.py,trip_log.py,users.py,manage_users.py,diagnostics_settings.py,known_places.py,nearby.py,requirements.txt} \
+        mileage-viewer/static/{leaflet.js,leaflet.css,gpx.js,endpoint-places.js,nearby-places.js,trip-annotation.js} \
         mileage-monitor/{Dockerfile,monitor.py,gelf.py,prometheus.py,loki.py,shared.py,settings_rules.py} ntfy/server.yml \
+        mileage-places/{Dockerfile,places.py,requirements.txt} \
         backup/{backup.sh,restore.sh,lib.sh,backup.conf.example} \
         backup/mileage-backup@.{service,timer}; do
         if [[ ! -e $f ]]; then missing+=("$f"); fi
@@ -1263,6 +1264,7 @@ configure() {
     setup_env
     setup_viewer_env
     setup_geocoder
+    setup_nearby
 }
 
 # Shared viewer checks run on the host or in host_python's isolated container.
@@ -1403,6 +1405,136 @@ setup_geocoder() {
     settings_request quote "$agent"
     env_set viewer.env VIEWER_GEOCODER_USER_AGENT "$SETTINGS_REPLY"
     ok "Address lookup configured; the viewer loads these settings when services start below."
+}
+
+# NEARBY_PLACES from .env: none, amazon or microsoft. Unset or empty is none.
+nearby_source() {
+    local value
+    value=$(env_raw .env NEARBY_PLACES)
+    value=${value//[\"\' ]/}
+    printf '%s' "${value:-none}"
+}
+
+nearby_host_name() {
+    case $1 in amazon) printf Amazon ;; microsoft) printf Microsoft ;; esac
+}
+
+setup_nearby() {
+    section "Nearby places"
+    local source answer
+    source=$(nearby_source)
+    case $source in
+        none) note "Nearby places is off." ;;
+        amazon|microsoft) note "Nearby places is on, using map data from $(nearby_host_name "$source")." ;;
+        *)
+            if [[ $MODE == check ]]; then
+                problem "NEARBY_PLACES in .env must be none, amazon or microsoft."
+                return 0
+            fi
+            die "NEARBY_PLACES in .env must be none, amazon or microsoft." ;;
+    esac
+    [[ $MODE == install ]] || return 0
+    if [[ -n ${INSTALL_NEARBY_PLACES+set} ]]; then
+        answer=$INSTALL_NEARBY_PLACES
+    else
+        [[ -t 0 ]] || return 0
+        if [[ $source != none ]]; then
+            if ! confirm CHANGE_NEARBY "Change the current nearby places setting?" n; then return 0; fi
+        fi
+        note "Optional. When nothing on this server knows where a trip ended, the viewer can" \
+            "list businesses and addresses near the stop, from open map data (Overture Maps)." \
+            "It's free and needs no account. Results can be incomplete or wrong."
+        note "Privacy: this server's own records and address server always come first. Your exact" \
+            "stop, trips and notes are never sent. The map host sees this server's internet" \
+            "address and roughly which area was read, down to a few blocks in a dense city."
+        note "No map data is downloaded until someone clicks Look nearby outside, or turns on" \
+            "Outside lookup, on a trip page. Saved trips are never looked up automatically. The" \
+            "first lookup downloads about 100 MB, and later ones usually under 10 MB. This" \
+            "installer and --check only ask the map host for its public list of files."
+        if confirm ENABLE_NEARBY "Turn on nearby places?" n; then
+            note "Amazon and Microsoft both host the same map data. Only the one you pick is used."
+            while :; do
+                ask answer NEARBY_PLACES "Map host (amazon or microsoft)" "${source/none/amazon}"
+                answer=${answer,,}
+                case $answer in amazon|microsoft) break ;; esac
+                note "Please answer amazon or microsoft."
+            done
+        else
+            answer=none
+        fi
+    fi
+    case $answer in
+        none|amazon|microsoft) ;;
+        *) die "INSTALL_NEARBY_PLACES must be none, amazon or microsoft." ;;
+    esac
+    if [[ $answer == "$source" ]]; then return 0; fi
+    env_set .env NEARBY_PLACES "$answer"
+    if [[ $answer == none ]]; then
+        ok "Nearby places will be turned off when the services start below"
+    else
+        ok "Nearby places will use $(nearby_host_name "$answer") when the services start below"
+    fi
+}
+
+# Match the optional service to .env. The viewer works without it, so it's
+# started after the two default services and never holds them up.
+apply_nearby() {
+    if [[ $(nearby_source) != none ]]; then
+        note "Starting nearby places (the first build takes a minute)"
+        if ! compose --profile places up -d --build --no-deps mileage-places < /dev/null 2>&1 | indent; then
+            die "docker compose couldn't start nearby places (output above)." \
+                "To install without it, run again with INSTALL_NEARBY_PLACES=none."
+        fi
+    elif [[ $(service_state mileage-places places) != missing ]]; then
+        if ! compose --profile places rm -s -f mileage-places < /dev/null 2>&1 | indent; then
+            die "docker compose couldn't stop nearby places (output above)."
+        fi
+        ok "Stopped nearby places"
+    fi
+}
+
+# Runs in the viewer, so it covers the private network and both settings.
+PY_NEARBY='import json, os, sys, urllib.request
+with urllib.request.urlopen("http://mileage-places:8080/health", timeout=5) as reply:
+    host = json.load(reply)["host"]
+sys.exit(0 if host == os.environ.get("NEARBY_PLACES") == sys.argv[1] else 3)'
+# Lists the public map releases. It sends nothing about any trip or place.
+PY_NEARBY_HOST='import os, places
+places.newest_release(os.environ["NEARBY_PLACES"])'
+
+check_nearby() {
+    local source deadline=$SECONDS status
+    source=$(nearby_source)
+    case $source in
+        amazon|microsoft) ;;
+        *)
+            if [[ $(service_state mileage-places places) == running ]]; then
+                warn "Nearby places is off in .env, but its container is still running" \
+                    "Stop it: docker compose --profile places rm -s -f mileage-places"
+            fi
+            return 0 ;;
+    esac
+    if [[ $MODE == install ]]; then deadline=$((SECONDS + 60)); fi
+    while :; do
+        status=0
+        compose exec -T mileage-viewer python -c "$PY_NEARBY" "$source" < /dev/null > /dev/null 2>&1 || status=$?
+        if (( status == 0 )); then break; fi
+        if (( status == 3 || SECONDS >= deadline )); then
+            problem "The viewer can't use nearby places with the setting in .env ($source)" \
+                "Recreate both: docker compose --profile places up -d mileage-viewer mileage-places" \
+                "Then check its log: docker compose --profile places logs --tail 50 mileage-places" \
+                "Or turn it off: run install.sh with INSTALL_NEARBY_PLACES=none."
+            return 0
+        fi
+        sleep 2
+    done
+    ok "The viewer can use nearby places ($(nearby_host_name "$source"))"
+    if compose --profile places exec -T mileage-places python -c "$PY_NEARBY_HOST" < /dev/null > /dev/null 2>&1; then
+        ok "Nearby places can read the public map list from $(nearby_host_name "$source")"
+    else
+        warn "Nearby places can't read the map list from $(nearby_host_name "$source") right now" \
+            "Everything else works without it. Check this server's internet access and DNS."
+    fi
 }
 
 # --- Build and start ---------------------------------------------------
@@ -1682,6 +1814,7 @@ start_services() {
         die "docker compose up failed (output above)."
     fi
     ok "Started both services"
+    apply_nearby
 }
 
 # Wait for Docker's healthcheck to pass. Gives up early if the container
@@ -1766,6 +1899,7 @@ verify_services() {
         problem "The viewer's password hash lost its \$ signs on the way into the container" \
             "Single-quote VIEWER_PASSWORD_HASH in viewer.env, then: docker compose up -d"
     fi
+    check_nearby
 }
 
 # Inspect the containers, not just the Compose file: older containers retain
@@ -1773,11 +1907,11 @@ verify_services() {
 # have project-derived names, so discover their IDs through their profiles.
 verify_log_limits() {
     local svc id config
-    for svc in mileage-ingest mileage-viewer mileage-monitor ntfy; do
+    for svc in mileage-ingest mileage-viewer mileage-monitor ntfy mileage-places; do
         id=$svc
         case $svc in
-            mileage-monitor|ntfy)
-                id=$({ compose --profile monitor --profile ntfy ps -a -q "$svc" < /dev/null 2> /dev/null || true; } | head -n 1)
+            mileage-monitor|ntfy|mileage-places)
+                id=$({ compose --profile monitor --profile ntfy --profile places ps -a -q "$svc" < /dev/null 2> /dev/null || true; } | head -n 1)
                 [[ -n $id ]] || continue ;;
         esac
         [[ $(container_state "$id") == running ]] || continue
@@ -1789,7 +1923,7 @@ verify_log_limits() {
             ok "$svc container logs are limited to three 10 MB files"
         else
             warn "$svc isn't using the three-file, 10 MB container log limit" \
-                "Update the server files, then recreate containers: docker compose --profile monitor --profile ntfy up -d --force-recreate --no-deps $svc" \
+                "Update the server files, then recreate containers: docker compose --profile monitor --profile ntfy --profile places up -d --force-recreate --no-deps $svc" \
                 "This discards that container's old logs; save any you need first. Existing logs aren't trimmed in place."
         fi
     done
@@ -2212,11 +2346,11 @@ verify_reboots() {
     section "Reboots"
     local svc policy restart=yes id required='unless-stopped or always'
     if [[ $MILEAGE_PLATFORM == unraid ]]; then required=always; fi
-    for svc in mileage-ingest mileage-viewer ntfy mileage-monitor; do
+    for svc in mileage-ingest mileage-viewer ntfy mileage-monitor mileage-places; do
         id=$svc
         case $svc in
-            ntfy|mileage-monitor)
-                id=$({ compose --profile ntfy --profile monitor ps -a -q "$svc" < /dev/null 2> /dev/null || true; } | head -n 1)
+            ntfy|mileage-monitor|mileage-places)
+                id=$({ compose --profile ntfy --profile monitor --profile places ps -a -q "$svc" < /dev/null 2> /dev/null || true; } | head -n 1)
                 [[ -n $id ]] || continue ;;
         esac
         policy=$("${DOCKER[@]}" inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$id" 2> /dev/null) || policy=
