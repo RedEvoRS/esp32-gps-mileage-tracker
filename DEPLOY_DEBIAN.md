@@ -218,6 +218,8 @@ If you turn it on, choose where the data is read from: **Amazon** or
 - **Downloads:** about 100 MB for the first lookup and again after each monthly
   map release, usually under 10 MB for other new areas. An area already
   downloaded needs no internet.
+- **Installing and `install.sh --check`** also contact the host, only to read its
+  public list of files. That says nothing about where you've been.
 
 Unattended answer: `INSTALL_NEARBY_PLACES=none|amazon|microsoft`. Without it,
 new installs stay off and reruns keep the current setting.

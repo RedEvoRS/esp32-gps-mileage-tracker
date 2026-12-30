@@ -35,20 +35,27 @@ def _merge_destination_is_final(conn, trip):
 
     Merging copies the annotation of whichever leg had one, so a destination
     typed on the first leg can sit on a drive that ends somewhere else. It
-    counts when it was saved on the merged drive itself, or came from the
+    counts when it was typed on a merged drive with this end, or came from the
     last original leg.
     """
-    for action, details in conn.execute(
-            "SELECT action, details FROM trip_history WHERE trip_key = ? "
-            "AND action IN ('annotate', 'merge') ORDER BY id DESC", (trip["trip_key"],)):
-        try:
-            details = json.loads(details)
-            if action == "annotate":
-                return details["after"]["destination"] == trip["destination"]
-            return details["annotation_from"] == trip["parts"][-1]
-        except (ValueError, KeyError, TypeError, IndexError):
-            return False
-    return False
+    key, last = trip["trip_key"], trip["parts"][-1]
+    try:
+        while True:
+            history = [(action, json.loads(details)) for action, details in conn.execute(
+                "SELECT action, details FROM trip_history WHERE trip_key = ? "
+                "AND action IN ('annotate', 'merge') ORDER BY id DESC", (key,))]
+            merge = next(details for action, details in history if action == "merge")
+            if merge["parts"][-1] != last:
+                return False
+            for action, details in history:
+                # Saving only a purpose or note says nothing about the name.
+                if action == "annotate" and details["before"]["destination"] != details["after"]["destination"]:
+                    return details["after"]["destination"] == trip["destination"]
+            if merge["annotation_from"] in merge["parts"]:
+                return merge["annotation_from"] == last
+            key = merge["annotation_from"]    # an earlier merge this one took in
+    except (ValueError, KeyError, TypeError, IndexError, StopIteration):
+        return False
 
 
 def _ends(db_path, data_root, keys, read_end):

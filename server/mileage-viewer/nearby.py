@@ -33,7 +33,8 @@ class Nearby:
         return SOURCES.get(self.source, "")
 
     def lookup(self, latitude, longitude, *, download):
-        body = json.dumps({"latitude": latitude, "longitude": longitude, "download": download}).encode()
+        body = json.dumps({"host": self.source, "latitude": latitude, "longitude": longitude,
+                           "download": download}).encode()
         request = Request(self.URL, data=body, headers={"Content-Type": "application/json"})
         try:
             with build_opener(ProxyHandler({})).open(request, timeout=self.TIMEOUT) as response:

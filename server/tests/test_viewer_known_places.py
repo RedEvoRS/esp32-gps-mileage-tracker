@@ -15,9 +15,11 @@ class KnownPlaceBase(YearTestBase):
         """A synthetic trip that ends at the given (latitude, longitude)."""
         key = self.add_trip(name, start, **options)
         path = self.data / f"{key}.gpx"
-        points = [(end[0] + 0.05, end[1]), end]
+        summary = json.loads((self.data / f"{key}.json").read_text(encoding="utf-8"))
+        points = [(end[0] + 0.05, end[1], summary["start_time"]), (*end, summary["end_time"])]
         path.write_text("<gpx><trk><trkseg>" + "".join(
-            f'<trkpt lat="{lat}" lon="{lon}"/>' for lat, lon in points) + "</trkseg></trk></gpx>", encoding="utf-8")
+            f'<trkpt lat="{lat}" lon="{lon}"><time>{at}</time></trkpt>' for lat, lon, at in points)
+            + "</trkseg></trk></gpx>", encoding="utf-8")
         return key
 
     def page(self, key, query="", client=None):
@@ -88,7 +90,7 @@ class KnownPlaceTests(KnownPlaceBase):
 
     def merge(self, first, second):
         response = self.post(f"/trip/{first}/merge", next_trip=second)
-        self.assertEqual(response.status_code, 302, response.get_data(as_text=True))
+        self.assertEqual(response.status_code, 302, response.get_data(as_text=True)[-600:])
         return response.headers["Location"].split("/trip/")[1].split("?")[0]
 
     def test_merged_trip_teaches_only_a_destination_for_its_own_end(self):
@@ -108,6 +110,34 @@ class KnownPlaceTests(KnownPlaceBase):
         self.annotate(second, category="business", destination="Last stop")
         self.merge(first, second)
         self.assertEqual(self.destination(self.page(self.trip("new", "2026-03-05T12:00:00Z")))[0], "Last stop")
+
+    def test_changing_only_the_purpose_of_a_merge_keeps_where_its_name_came_from(self):
+        first = self.trip("first", "2026-03-01T12:00:00Z", end=(1.0, 0.0))
+        merged = self.merge_after(first, "First stop")
+        self.annotate(merged, category="personal", destination="First stop")
+        self.assertNotIn("First stop", self.page(self.trip("new", "2026-03-05T12:00:00Z")))
+
+    def merge_after(self, first, destination):
+        second = self.trip("second", "2026-03-01T12:03:00Z")
+        self.annotate(first, category="business", destination=destination)
+        return self.merge(first, second)
+
+    def test_merging_a_merge_keeps_the_last_leg_destination(self):
+        a = self.trip("a", "2026-03-01T12:00:00Z", end=(1.0, 0.0))
+        b = self.trip("b", "2026-03-01T12:03:00Z", end=(2.0, 0.0))
+        c = self.trip("c", "2026-03-01T12:06:00Z")
+        self.annotate(c, category="business", destination="Last stop")
+        self.merge(a, self.merge(b, c))
+        self.assertEqual(self.destination(self.page(self.trip("new", "2026-03-05T12:00:00Z")))[0], "Last stop")
+
+    def test_merging_a_merge_drops_a_name_for_an_earlier_end(self):
+        a = self.trip("a", "2026-03-01T12:00:00Z", end=(1.0, 0.0))
+        b = self.trip("b", "2026-03-01T12:03:00Z", end=(2.0, 0.0))
+        c = self.trip("c", "2026-03-01T12:06:00Z")
+        ab = self.merge(a, b)
+        self.annotate(ab, category="business", destination="Middle stop")
+        self.merge(ab, c)
+        self.assertNotIn("Middle stop", self.page(self.trip("new", "2026-03-05T12:00:00Z")))
 
     def test_track_ends_are_read_once_and_follow_a_changed_file(self):
         old = self.trip("old", "2026-03-01T12:00:00Z")
@@ -214,6 +244,11 @@ class AutomaticLookupTests(KnownPlaceBase):
         self.assertTrue(self.viewer.GEOCODER.outside)
         self.assertIn('data-auto-lookup="true"', self.page(self.key))
         self.assertEqual(self.lookup(auto="1"), (200, True))
+        # Another trip saved here since the page was opened.
+        other = self.trip("other", "2026-02-01T12:00:00Z")
+        self.annotate(other, category="other", destination="Example Hall")
+        self.assertEqual(self.lookup(auto="1"), (409, False))
+        self.annotate(other, category="other")
         self.annotate(self.key, category="personal")
         self.assertNotIn('data-auto-lookup="true"', self.page(self.key))
         self.assertEqual(self.lookup(auto="1"), (409, False))
@@ -303,6 +338,13 @@ class NearbyRouteTests(KnownPlaceBase):
         path = f"/trip/{self.key}/nearby-places"
         self.assertEqual(self.viewer.app.test_client().post(path, data={"mode": "manual"}).status_code, 401)
         self.assertEqual(self.admin.post(path, data={"mode": "manual"}).status_code, 400)
+
+    def test_the_request_names_the_chosen_host(self):
+        with patch("nearby.build_opener", side_effect=OSError) as opener, patch("nearby.Request") as request:
+            self.post(f"/trip/{self.key}/nearby-places", mode="manual")
+        self.assertTrue(opener.called)
+        self.assertEqual(json.loads(request.call_args.kwargs["data"]),
+                         {"host": "amazon", "latitude": 10.0, "longitude": 20.0, "download": True})
 
     def test_service_trouble_is_a_plain_message(self):
         with patch.object(self.viewer.NEARBY, "URL", "http://127.0.0.1:9/nearby"):

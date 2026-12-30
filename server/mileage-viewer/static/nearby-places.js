@@ -96,6 +96,9 @@
         }
         status.textContent = 'Getting map data for this area. This can take a minute…';
         await new Promise(resolve => setTimeout(resolve, POLL_MS));
+        // Another area may be downloading first. If a switch was turned off
+        // meanwhile, this one must not start.
+        if (mode === 'auto' && !(outside && autoOn)) mode = 'local';
       }
     } catch (_) {
     } finally {

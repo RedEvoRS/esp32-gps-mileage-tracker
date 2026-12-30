@@ -194,15 +194,22 @@ class HttpTests(ServiceBase):
         with urlopen(self.url + "/health", timeout=5) as response:
             self.assertEqual(json.load(response), {"service": "mileage-places", "status": "ok",
                                                    "version": "v0.01", "host": "microsoft"})
-        self.assertEqual(self.post({"latitude": 10, "longitude": 20.01, "download": False}), (200, {"state": "missing"}))
+        self.assertEqual(self.post({"host": "microsoft", "latitude": 10, "longitude": 20.01, "download": False}),
+                         (200, {"state": "missing"}))
 
     def test_bad_requests(self):
-        good = {"latitude": 10.0, "longitude": 20.0, "download": True}
+        good = {"host": "microsoft", "latitude": 10.0, "longitude": 20.0, "download": True}
         for body in (b"", b"[]", b"x" * 2000, {**good, "latitude": "10"}, {**good, "latitude": 91},
-                     {**good, "longitude": 181}, {**good, "download": 1}, {"latitude": 1},
-                     b'{"latitude": NaN, "longitude": 1, "download": true}'):
+                     {**good, "longitude": 181}, {**good, "download": 1}, {"host": "microsoft", "latitude": 1},
+                     b'{"host": "microsoft", "latitude": NaN, "longitude": 1, "download": true}'):
             with self.subTest(body=body):
                 self.assertEqual(self.post(body)[0], 400)
+        self.assertEqual(self.calls, [])
+
+    def test_never_uses_a_host_the_viewer_does_not_name(self):
+        good = {"latitude": 10.0, "longitude": 20.0, "download": True}
+        self.assertEqual(self.post(good)[0], 400)
+        self.assertEqual(self.post({**good, "host": "amazon"})[0], 409)
         self.assertEqual(self.calls, [])
 
     def test_settings(self):

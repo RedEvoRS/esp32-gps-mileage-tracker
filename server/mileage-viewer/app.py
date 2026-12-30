@@ -4877,6 +4877,8 @@ def lookup_place(ym, trip_id):
             settled = _settled(conn, t, trip_log.closed_years(conn))
         if settled:
             return jsonify(error=SETTLED_LOOKUP), 409
+        if _known_places(t):
+            return jsonify(error=KNOWN_PLACE), 409
     endpoint = request.form.get("endpoint", "")
     if endpoint not in ("start", "end"):
         return jsonify(error="Choose the start or end endpoint."), 400
@@ -4893,6 +4895,7 @@ def lookup_place(ym, trip_id):
     return jsonify(label=label)
 
 
+KNOWN_PLACE = "A place you saved before is close by."
 SETTLED_LOOKUP = "This trip is already saved, so it isn't looked up outside automatically."
 
 
@@ -4929,7 +4932,7 @@ def nearby_places(ym, trip_id):
         if GEOCODER.enabled and GEOCODER.cached(latitude, longitude) != "":
             return jsonify(error="The address lookup comes first."), 409
         if _known_places(t):
-            return jsonify(error="A place you know is close by."), 409
+            return jsonify(error=KNOWN_PLACE), 409
     try:
         return jsonify(NEARBY.lookup(latitude, longitude, download=mode != "local"))
     except NearbyError as exc:

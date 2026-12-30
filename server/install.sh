@@ -1447,9 +1447,10 @@ setup_nearby() {
         note "Privacy: this server's own records and address server always come first. Your exact" \
             "stop, trips and notes are never sent. The map host sees this server's internet" \
             "address and roughly which area was read, down to a few blocks in a dense city."
-        note "Nothing is downloaded until someone clicks Look nearby outside, or turns on Outside" \
-            "lookup, on a trip page. Saved trips are never looked up automatically. The first" \
-            "lookup downloads about 100 MB, and later ones usually under 10 MB."
+        note "No map data is downloaded until someone clicks Look nearby outside, or turns on" \
+            "Outside lookup, on a trip page. Saved trips are never looked up automatically. The" \
+            "first lookup downloads about 100 MB, and later ones usually under 10 MB. This" \
+            "installer and --check only ask the map host for its public list of files."
         if confirm ENABLE_NEARBY "Turn on nearby places?" n; then
             note "Amazon and Microsoft both host the same map data. Only the one you pick is used."
             while :; do

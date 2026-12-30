@@ -399,6 +399,13 @@ class EndpointPlaceTests(unittest.TestCase):
             self.clear_cache()
             self.assertEqual(self.post().status_code, 503)
 
+    def test_an_answer_naming_only_a_region_is_no_address(self):
+        region = {"country": "United States", "country_code": "us", "state": "Arizona", "county": "Example County",
+                  "postcode": "86000", "ISO3166-2-lvl4": "US-AZ"}
+        self.assertEqual(self.label_for({"display_name": "Arizona, United States", "address": region}), "")
+        self.assertEqual(self.label_for({"display_name": "Example Park, Arizona",
+                                         "address": {**region, "leisure": "Example Park"}}), "Example Park, Arizona")
+
     def test_cache_key_includes_label_format(self):
         geocoder = self.viewer.GEOCODER
         old = hashlib.sha256(f"{geocoder.url}\n2.0\n4.0".encode()).hexdigest()

@@ -77,6 +77,24 @@ async function run() {
   nearest.click(); assert.equal(off.destination.value, '102 Example St');
   assert.deepEqual(off.choices.children.map(c => c.attributes['aria-pressed']), ['false', 'false', 'true']);
 
+  // Turned off while another area's download is still running: this area's must not start.
+  for (const turnOff of [p => p.outside.click(), p => p.emit('auto-lookup', false)]) {
+    const stop = setup({storage: ON});
+    await stop.reply({state: 'downloading'});
+    turnOff(stop);
+    stop.timers.pop()(); await tick();
+    assert.equal(stop.calls.at(-1).mode, 'local');
+    await stop.reply({state: 'missing'});
+    assert.equal(stop.button.hidden, false);
+    assert.equal(stop.calls.length, 2);
+  }
+  const clicked = setup();
+  await clicked.reply({state: 'missing'});
+  clicked.button.click();
+  await clicked.reply({state: 'downloading'});
+  clicked.timers.pop()(); await tick();
+  assert.equal(clicked.calls.at(-1).mode, 'manual', 'a click needs no switch');
+
   assert.equal(setup({storage: ON}).calls[0].mode, 'auto');
   assert.equal(setup({storage: {...ON, 'viewer-auto-lookup': 'off'}}).calls[0].mode, 'local', 'both switches are needed');
   assert.equal(setup({blocked: true}).calls[0].mode, 'local', 'blocked storage means off');

@@ -50,7 +50,9 @@ class Geocoder:
     CLEANUP_BUDGET = 1
     LEASE_MARGIN = 5
     # Bump when the label format changes so older cached labels are not served.
-    LABEL_FORMAT = 2
+    LABEL_FORMAT = 3
+    # An address made of only these names no place anyone drove to.
+    REGIONS = {"country", "country_code", "state", "state_district", "region", "county", "postcode"}
 
     @property
     def LEASE(self):
@@ -296,6 +298,9 @@ class Geocoder:
                 return ""
             if response.code != 200:
                 raise ValueError("unexpected status")
+            if self._names_only_a_region(data):
+                # Outside its map a provider may still know the country.
+                return ""
             label = self._format_label(data)
             if ("error" in data or not isinstance(label, str) or not label.strip()
                     or len(label) > self.MAX_LABEL
@@ -304,6 +309,13 @@ class Geocoder:
             return label.strip()
         except (OSError, URLError, HTTPException, ValueError, UnicodeError, RecursionError):
             raise GeocodeError("The address provider is unavailable. Try again later.") from None
+
+    @classmethod
+    def _names_only_a_region(cls, data):
+        address, name = data.get("address"), data.get("display_name")
+        return (isinstance(address, dict) and isinstance(name, str) and "error" not in data
+                and all(key in cls.REGIONS or key.startswith("ISO3166-2") for key in address)
+                and all(part.strip() in address.values() for part in name.split(",")))
 
     @staticmethod
     def _format_label(data):

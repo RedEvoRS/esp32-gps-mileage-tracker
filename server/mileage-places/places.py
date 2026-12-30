@@ -474,8 +474,13 @@ def handler(lookup, version):
                         or abs(position[0]) > 85 or abs(position[1]) > 180
                         or not isinstance(body["download"], bool)):
                     raise ValueError
+                wanted = body["host"]
             except (ValueError, KeyError, TypeError):
                 return self.reply(400, {"error": "bad request"})
+            if wanted != lookup.host:
+                # One of the two containers has an old setting. Never use a
+                # host the trip page doesn't name.
+                return self.reply(409, {"error": "different map host"})
             try:
                 self.reply(200, lookup.answer(*position, body["download"]))
             except sqlite3.Error as exc:
