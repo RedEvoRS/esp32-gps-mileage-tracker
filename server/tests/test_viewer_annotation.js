@@ -74,7 +74,7 @@ function knownPlaces(names) {
   const element = extra => ({handlers: {}, attributes: {}, hidden: false, addEventListener(type, fn) { this.handlers[type] = fn; },
     setAttribute(k, v) { this.attributes[k] = v; }, ...extra});
   const buttons = names.map(place => element({dataset: {place}}));
-  const destination = {value: '', events: [], dispatchEvent(e) { this.events.push(e.type); }, focus() {}, select() { this.selected = true; }};
+  const destination = {value: '', events: [], dispatchEvent(e) { this.events.push(e.type); this.input(); }, addEventListener(_, fn) { this.input = fn; }, focus() {}, select() { this.selected = true; }};
   const parts = {'known-place': {querySelectorAll: () => buttons}, 'other-places': element(), 'other-place': element({hidden: true}), destination};
   vm.runInNewContext(source, {Event: class { constructor(type) { this.type = type; } },
     document: {querySelector: () => null, querySelectorAll: () => [], getElementById: id => parts[id]}});
@@ -88,6 +88,8 @@ k.buttons[1].handlers.click();
 assert.equal(k.destination.value, '<b>Example Cafe</b>');
 assert.deepEqual(k.destination.events, ['input']);
 assert.deepEqual(k.buttons.map(b => b.attributes['aria-pressed']), ['false', 'true']);
+k.destination.value = 'Somewhere new'; k.destination.input();
+assert.deepEqual(k.buttons.map(b => b.attributes['aria-pressed']), ['false', 'false']);
 k.change.handlers.click();
 assert.equal(k.others.hidden, false);
 assert.equal(k.change.hidden, true);

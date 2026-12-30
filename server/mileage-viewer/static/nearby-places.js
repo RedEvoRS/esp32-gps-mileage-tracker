@@ -24,7 +24,7 @@
         else localStorage.removeItem(KEY);
       } catch (_) {}
       drawSwitch();
-      if (outside) automatic();
+      if (outside && root) automatic();
     });
   }
   if (!root) return;
@@ -62,6 +62,20 @@
     next.button.focus();    // the button that had the focus may be gone
   });
 
+  let chosen = null;    // the row whose text is in Destination
+  function mark(entry) {
+    chosen = entry;
+    rows.forEach(row => row.button.setAttribute('aria-pressed', String(row === entry)));
+  }
+  if (destination) destination.addEventListener('input', () => {
+    if (destination.value === (chosen || {}).value || !(chosen || picked)) return;
+    mark(null);
+    if (!picked) return;
+    // Shortening a name must not push Save away; an emptied box starts over.
+    if (destination.value.trim()) status.textContent = 'Changed above. Check it, then Save.';
+    else { picked = null; layout(); }
+  });
+
   function feet(meters) {
     return Math.max(10, Math.round(meters * 0.328084) * 10) + ' ft';
   }
@@ -71,7 +85,7 @@
     const name = document.createElement('b');
     const small = document.createElement('small');
     const away = document.createElement('i');
-    const entry = {button: row, extra};
+    const entry = {button: row, value, extra};
     row.type = 'button';
     name.textContent = title;
     small.textContent = detail;
@@ -81,7 +95,7 @@
     row.addEventListener('click', () => {
       destination.value = value;
       destination.dispatchEvent(new Event('input'));
-      rows.forEach(other => other.button.setAttribute('aria-pressed', String(other === entry)));
+      mark(entry);
       picked = entry;
       layout();
     });

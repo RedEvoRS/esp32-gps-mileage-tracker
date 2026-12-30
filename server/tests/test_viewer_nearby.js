@@ -16,12 +16,14 @@ class Element {
   focus() { Element.focused = this; }
 }
 
-function setup({end = 'empty', automatic = 'true', storage = {}, blocked = false} = {}) {
+function setup({end = 'empty', automatic = 'true', storage = {}, blocked = false, closed = false} = {}) {
   const parts = {status: new Element(), choices: new Element(), button: new Element(), credit: new Element(), more: new Element()};
   const root = {dataset: {url: '/nearby', csrf: 'token', end, automatic},
     querySelector(s) { return parts[s.match(/data-nearby-(\w+)/)[1]]; }};
   const outside = new Element();
-  const destination = {value: '', events: [], dispatchEvent(e) { this.events.push(e.type); }};
+  const destination = {value: '', events: [], inputs: [], addEventListener(_, fn) { this.inputs.push(fn); },
+    dispatchEvent(e) { this.events.push(e.type); this.inputs.forEach(fn => fn()); },
+    type(text) { this.value = text; this.inputs.forEach(fn => fn()); }};
   const listeners = {};
   const calls = [];
   const timers = [];
@@ -34,7 +36,7 @@ function setup({end = 'empty', automatic = 'true', storage = {}, blocked = false
     Event: class { constructor(type) { this.type = type; } },
     FormData: class { append(k, v) { this[k] = v; } },
     fetch(url, options) { return new Promise((resolve, reject) => calls.push({url, mode: options.body.mode, csrf: options.body.csrf_token, resolve, reject})); },
-    document: {getElementById: id => ({'nearby-places': root, 'outside-lookup': outside, destination})[id],
+    document: {getElementById: id => ({'nearby-places': closed ? null : root, 'outside-lookup': outside, destination})[id],
       createElement: () => new Element(), addEventListener(type, fn) { listeners[type] = fn; }},
   });
   return {...parts, outside, destination, calls, timers, store,
@@ -125,6 +127,21 @@ async function run() {
   assert.deepEqual(seen(list), ['Shop 8']);
   list.more.click();
   assert.equal(seen(list).length, 9, 'an opened list stays open');
+  list.choices.children[7].click();
+  list.destination.type('Shop 8');
+  assert.deepEqual(seen(list), ['Shop 8'], 'unchanged text keeps the choice');
+  list.destination.type('Shop');
+  assert.deepEqual(seen(list), ['Shop 8'], 'shortening the name keeps Save in reach');
+  assert.equal(list.choices.children[7].attributes['aria-pressed'], 'false');
+  assert.match(list.status.textContent, /Changed above/);
+  list.destination.type('');
+  assert.equal(seen(list).length, 9, 'emptying the box opens the list again');
+  assert.match(list.status.textContent, /Pick one/);
+  assert.ok(list.choices.children.every(c => c.attributes['aria-pressed'] === 'false'));
+  assert.equal(list.destination.value, '');
+  list.choices.children[0].click();
+  list.choices.children[0].click();
+  assert.deepEqual(seen(list), ['Shop 1']);
   const five = setup({storage: ON});
   await five.reply(many(5));
   assert.equal(seen(five).length, 6, 'no button to hide a single row');
@@ -132,6 +149,11 @@ async function run() {
 
   assert.equal(setup({storage: {...ON, 'viewer-auto-lookup': 'off'}}).calls[0].mode, 'local', 'both switches are needed');
   assert.equal(setup({blocked: true}).calls[0].mode, 'local', 'blocked storage means off');
+
+  const closed = setup({closed: true});
+  closed.outside.click();
+  assert.equal(closed.store.get('viewer-outside-lookup'), 'on', 'a closed year only keeps the choice');
+  assert.equal(closed.calls.length, 0);
 
   // Local lookups come first.
   const waiting = setup({end: 'waiting', storage: ON});

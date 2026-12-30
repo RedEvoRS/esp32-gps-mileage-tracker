@@ -14,7 +14,7 @@ function setup({auto = false, cached = [], endpoints = ['start', 'end'], storage
     removeItem(k) { if (throws.includes('remove')) throw Error('blocked'); storage.delete(k); },
   };
   const destination = {value, dataset: autofill ? {autofill: 'true'} : {}, focus() { this.focused = true; }, addEventListener(_, fn) { this.input = fn; },
-    type(text) { this.value = text; this.input(); }};
+    type(text) { this.value = text; this.input(); }, dispatchEvent() { this.input(); }};
   const note = {hidden: true};
   const useEnd = {disabled: !cached.includes('end'), addEventListener(_, fn) { this.click = fn; }};
   const suggestion = {textContent: ''};
@@ -34,7 +34,7 @@ function setup({auto = false, cached = [], endpoints = ['start', 'end'], storage
     currentScript: {dataset: {...(auto ? {autoLookup: 'true'} : {}), ...(nearby ? {autoSwitch: 'true'} : {})}},
     getElementById(id) { return {'end-suggestion': suggestion, 'auto-lookup': auto || nearby ? autoSwitch : null, 'use-end-place': useEnd, 'lookup-both-places': endpoints.length === 2 ? both : null, destination, 'destination-autofill': note}[id]; },
     querySelector(selector) { return selector === '[data-auto-lookup-status]' ? autoStatus : labels.end; }, querySelectorAll() { return forms; }},
-    CustomEvent: class {constructor(type, {detail}) { this.type = type; this.detail = detail; }},
+    Event: class {}, CustomEvent: class {constructor(type, {detail}) { this.type = type; this.detail = detail; }},
     FormData: class {constructor(form) { this.form = form; } append(k, v) { this[k] = v; }},
     fetch(url, options) { return new Promise(resolve => calls.push({url, options, resolve})); }});
   async function respond(index, data, ok = true, status = ok ? 200 : 503) {

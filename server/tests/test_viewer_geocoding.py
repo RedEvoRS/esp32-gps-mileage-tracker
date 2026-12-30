@@ -411,6 +411,10 @@ class EndpointPlaceTests(unittest.TestCase):
         self.assertEqual(self.label_for({"display_name": shown, "address": town}), "")
         self.assertEqual(self.label_for({"name": "Sample Heights", "display_name": "Sample Heights, " + shown,
                                          "address": {**town, "suburb": "Sample Heights"}}), "")
+        self.assertEqual(self.label_for({"address": town}), "")
+        for kind in ("locality", "city_block"):
+            self.assertEqual(self.label_for({"name": "Example Heights", "display_name": "Example Heights, " + shown,
+                                             "address": {**town, kind: "Example Heights"}}), "")
         self.assertEqual(self.label_for({"name": "Example Diner", "address": town}),
                          "Example Diner, Sampletown, AZ 86000")
         self.assertEqual(self.label_for({"address": {**town, "road": "Example Road"}}),

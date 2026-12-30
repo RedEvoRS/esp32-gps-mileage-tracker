@@ -32,8 +32,9 @@
   buttons.forEach(button => button.addEventListener('click', () => {
     destination.value = button.dataset.place;
     destination.dispatchEvent(new Event('input'));
-    buttons.forEach(other => other.setAttribute('aria-pressed', String(other === button)));
   }));
+  destination.addEventListener('input', () => buttons.forEach(button =>
+    button.setAttribute('aria-pressed', String(button.dataset.place === destination.value))));
   const change = document.getElementById('other-place');
   // Without JavaScript the other suggestions simply stay on the page.
   others.hidden = true;

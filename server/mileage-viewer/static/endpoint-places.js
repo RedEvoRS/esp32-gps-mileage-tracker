@@ -124,9 +124,8 @@
   if (useEnd) useEnd.addEventListener('click', () => {
     if (useEnd.disabled || !endSuggestion || !destination) return;
     destination.value = endSuggestion;
-    // Use is an explicit choice: later lookups must not replace it.
-    destinationTouched = true;
-    if (autofillNote) autofillNote.hidden = true;
+    // Use is an explicit choice, like typing: later lookups must not replace it.
+    destination.dispatchEvent(new Event('input'));
     destination.focus();
   });
   const autoAllowed = document.currentScript && document.currentScript.dataset.autoLookup === 'true';

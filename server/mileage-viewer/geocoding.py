@@ -54,7 +54,7 @@ class Geocoder:
     # An address made of only these names an area, not a place anyone drove to.
     AREAS = {"country", "country_code", "state", "state_district", "region", "county", "postcode",
              "municipality", "city", "town", "village", "hamlet", "borough", "city_district",
-             "district", "subdivision", "suburb", "quarter", "neighbourhood"}
+             "district", "subdivision", "suburb", "quarter", "neighbourhood", "city_block", "locality"}
 
     @property
     def LEASE(self):
@@ -315,11 +315,12 @@ class Geocoder:
     @classmethod
     def _names_only_an_area(cls, data):
         address = data.get("address")
+        if (not isinstance(address, dict) or not address or "error" in data
+                or not all(key in cls.AREAS or key.startswith("ISO3166-2") for key in address)):
+            return False
         # The matched object's own name: a business can come with only its town.
         name = data.get("name") or data.get("display_name")
-        return (isinstance(address, dict) and isinstance(name, str) and "error" not in data
-                and all(key in cls.AREAS or key.startswith("ISO3166-2") for key in address)
-                and name.split(",")[0].strip() in address.values())
+        return not name or isinstance(name, str) and name.split(",")[0].strip() in address.values()
 
     @staticmethod
     def _format_label(data):
