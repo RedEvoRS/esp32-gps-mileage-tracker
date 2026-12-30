@@ -245,6 +245,8 @@ def run_fetch(host, catalog, areas):
         if process.poll() is None:
             process.kill()
             process.wait()
+        process.stdin.close()
+        process.stdout.close()
     if process.returncode:
         raise FetchError("the map reader stopped")
     result = json.loads(output)
@@ -350,7 +352,8 @@ QUERIES = {
           AND operating_status IS DISTINCT FROM 'permanently_closed'
         LIMIT {limit}""",
     "address": """
-        SELECT number, street, unit, coalesce(postal_city, address_levels[-1].value),
+        SELECT number, street, unit,
+               coalesce(postal_city, CASE WHEN len(address_levels) > 1 THEN address_levels[-1].value END),
                address_levels[1].value, postcode, country,
                (bbox.ymin + bbox.ymax) / 2, (bbox.xmin + bbox.xmax) / 2
         FROM read_parquet(?)

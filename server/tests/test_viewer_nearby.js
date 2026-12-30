@@ -133,6 +133,13 @@ async function run() {
   assert.match(saved.status.textContent, /Nothing mapped close by/);
   assert.equal(saved.credit.hidden, true);
 
+  // A very long wait says so, instead of blaming the login.
+  const slow = setup({storage: ON});
+  for (let i = 0; i < 160; i++) { await slow.reply({state: 'downloading'}); slow.timers.pop()(); await tick(); }
+  assert.equal(slow.calls.length, 160);
+  assert.match(slow.status.textContent, /Still getting map data/);
+  assert.equal(slow.button.hidden, false);
+
   // Switched on while the local check was still running.
   const race = setup();
   race.outside.click();

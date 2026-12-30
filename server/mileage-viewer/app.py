@@ -4921,7 +4921,7 @@ def nearby_places(ym, trip_id):
     if lock_year:
         return jsonify(error=f"{lock_year} is closed for edits."), 409
     end = track_endpoints(t)
-    if not end:
+    if "end_latitude" not in end:
         return jsonify(error="This recording has no valid endpoint to look up."), 422
     latitude, longitude = end["end_latitude"], end["end_longitude"]
     if mode != "manual":

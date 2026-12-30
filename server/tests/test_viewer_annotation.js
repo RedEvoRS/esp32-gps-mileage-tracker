@@ -47,6 +47,13 @@ let s = setup(purposes, 'business');
 s.click('business');
 assert.equal(s.checked(), '', 'second click on the selected purpose selects None');
 
+s = setup(purposes, '');
+assert.equal(s.next.disabled, true, 'Save & next needs a purpose');
+s.click('medical');
+assert.equal(s.next.disabled, false);
+s.click('medical');
+assert.equal(s.next.disabled, true, 'clearing the purpose disables it again');
+
 s = setup(purposes, 'business');
 s.click('medical');
 assert.equal(s.checked(), 'medical', 'a different purpose is selected');
@@ -61,4 +68,28 @@ assert.equal(s.checked(), 'business', 'first click on an unselected purpose sele
 
 // A closed year renders no purpose inputs: the script must do nothing, without throwing.
 setup([], undefined);
+
+// Places saved on earlier trips.
+function knownPlaces(names) {
+  const element = extra => ({handlers: {}, attributes: {}, hidden: false, addEventListener(type, fn) { this.handlers[type] = fn; },
+    setAttribute(k, v) { this.attributes[k] = v; }, ...extra});
+  const buttons = names.map(place => element({dataset: {place}}));
+  const destination = {value: '', events: [], dispatchEvent(e) { this.events.push(e.type); }, focus() {}, select() { this.selected = true; }};
+  const parts = {'known-place': {querySelectorAll: () => buttons}, 'other-places': element(), 'other-place': element({hidden: true}), destination};
+  vm.runInNewContext(source, {Event: class { constructor(type) { this.type = type; } },
+    document: {querySelector: () => null, querySelectorAll: () => [], getElementById: id => parts[id]}});
+  return {buttons, destination, others: parts['other-places'], change: parts['other-place']};
+}
+const k = knownPlaces(['Example Hall', '<b>Example Cafe</b>']);
+assert.equal(k.others.hidden, true, 'other lookups stay out of the way');
+assert.equal(k.change.hidden, false);
+assert.equal(k.destination.value, '');
+k.buttons[1].handlers.click();
+assert.equal(k.destination.value, '<b>Example Cafe</b>');
+assert.deepEqual(k.destination.events, ['input']);
+assert.deepEqual(k.buttons.map(b => b.attributes['aria-pressed']), ['false', 'true']);
+k.change.handlers.click();
+assert.equal(k.others.hidden, false);
+assert.equal(k.change.hidden, true);
+assert.equal(k.destination.selected, true);
 console.log('trip annotation script checks passed');

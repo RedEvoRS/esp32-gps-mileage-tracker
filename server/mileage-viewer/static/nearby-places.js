@@ -33,6 +33,7 @@
   const button = root.querySelector('[data-nearby-button]');
   const credit = root.querySelector('[data-nearby-credit]');
   const destination = document.getElementById('destination');
+  const FAILED = 'Nearby lookup failed. Check your session and try again.';
   const POLL_MS = 1500;
   const GIVE_UP = 160;    // about four minutes; the server stops sooner
   let end = root.dataset.end;
@@ -80,7 +81,7 @@
     if (busy || shown) return;
     busy = true;
     button.hidden = true;
-    let message = 'Nearby lookup failed. Check your session and try again.';
+    let message = FAILED;
     try {
       for (let tries = 0; tries < GIVE_UP; tries++) {
         const body = new FormData();
@@ -94,6 +95,7 @@
           message = data.error || "Couldn't get map data for this area. Try again in a minute.";
           break;
         }
+        message = 'Still getting map data for this area. Try again in a minute.';
         status.textContent = 'Getting map data for this area. This can take a minute…';
         await new Promise(resolve => setTimeout(resolve, POLL_MS));
         // Another area may be downloading first. If a switch was turned off
@@ -101,6 +103,7 @@
         if (mode === 'auto' && !(outside && autoOn)) mode = 'local';
       }
     } catch (_) {
+      message = FAILED;
     } finally {
       busy = false;
     }

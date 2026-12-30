@@ -314,15 +314,17 @@ class MapFileTests(ServiceBase):
                              (NULL, 0.9, 'open', {west}.01, 10.01), ('Elsewhere', 0.9, 'open', {west}.5, 10.5))
                      t(name, confidence, operating_status, x, y))"""
         return f"""COPY (SELECT number, 'EXAMPLE Street' AS street, NULL::VARCHAR AS unit, '86000' AS postcode,
-            NULL::VARCHAR AS postal_city, [{{'value': 'AZ'}}, {{'value': 'Sampletown'}}] AS address_levels,
+            NULL::VARCHAR AS postal_city, levels AS address_levels,
             'US' AS country, {point} AS bbox
-            FROM (VALUES ('102', {west}.0101, 10.01), (NULL, {west}.01, 10.01)) t(number, x, y))"""
+            FROM (VALUES ('102', {west}.0101, 10.01, [{{'value': 'AZ'}}, {{'value': 'Sampletown'}}]),
+                         ('104', {west}.0102, 10.01, [{{'value': 'AZ'}}]),
+                         (NULL, {west}.01, 10.01, [{{'value': 'AZ'}}])) t(number, x, y, levels))"""
 
     def test_reads_only_wanted_records_from_the_right_file(self):
         result = places.fetch("amazon", None, [[20.0, 10.0, 20.02, 10.02]])
         self.assertEqual({r["name"] for r in result["rows"]}, {"Good Shop", "No status", ""})
         self.assertEqual([r["address"] for r in result["rows"] if r["kind"] == "address"],
-                         ["102 Example Street, Sampletown, AZ 86000"])
+                         ["102 Example Street, Sampletown, AZ 86000", "104 Example Street, AZ 86000"])
         self.assertEqual(result["catalog"]["release"], "2026-01-01.0")
         # With the file index saved, a file for another region isn't opened at all.
         for kind in places.THEMES:

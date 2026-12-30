@@ -57,6 +57,28 @@ async function run() {
     assert.equal(alias.calls.length, 1, '409 is not retried');
     assert.equal(alias.timers.length, 0);
   }
+  // What Nearby places and the server's saved-trip rule rely on.
+  const ends = m => m.events.filter(e => e.type === 'end-place').map(e => e.detail);
+  const marked = setup({auto: true, endpoints: ['end'], value: ''});
+  assert.equal(marked.calls[0].options.body.auto, '1', 'an automatic lookup says so');
+  await marked.respond(0, {error: 'Busy'}, false);
+  assert.deepEqual(ends(marked), [], 'a failed lookup is not an empty one');
+  marked.submit(0);
+  assert.equal(marked.calls[1].options.body.auto, undefined, 'a click does not');
+  await marked.respond(1, {label: ''});
+  assert.deepEqual(ends(marked), ['empty']);
+  const answered = setup({endpoints: ['start', 'end']});
+  answered.submit(0); await answered.respond(0, {label: ''});
+  assert.deepEqual(ends(answered), [], 'only the end counts');
+  answered.submit(1); await answered.respond(1, {label: '100 Example St'});
+  assert.deepEqual(ends(answered), ['found']);
+  const only = setup({nearby: true});
+  assert.equal(only.autoSwitch.hidden, false, 'Nearby places alone still shows the switch');
+  assert.equal(only.calls.length, 0);
+  only.autoSwitch.click();
+  assert.deepEqual(only.events.filter(e => e.type === 'auto-lookup').map(e => e.detail).at(-1), false);
+  assert.equal(setup().autoSwitch.hidden, true);
+
   const s = setup();
   assert.equal(s.calls.length, 0);
   assert.ok(s.forms.every(f => !f.querySelector().disabled));

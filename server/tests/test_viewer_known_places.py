@@ -322,6 +322,11 @@ class NearbyRouteTests(KnownPlaceBase):
                 self.assertEqual(self.ask("auto"), expected)
                 self.assertIn(f'data-end="{state}"', self.page(self.key))
 
+    def test_a_recording_with_only_a_start_is_a_plain_message(self):
+        with patch.object(self.viewer, "track_endpoints", return_value={"start_latitude": 1.0, "start_longitude": 2.0}):
+            self.assertEqual(self.ask("manual"), (422, None))
+            self.assertNotIn('id="nearby-places"', self.page(self.key))
+
     def test_off_by_default(self):
         self.assertFalse(self.viewer.Nearby({}).enabled)
         self.assertFalse(self.viewer.Nearby({"NEARBY_PLACES": ""}).enabled)
