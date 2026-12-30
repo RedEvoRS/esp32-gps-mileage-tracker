@@ -2837,8 +2837,9 @@ BASE_CSS = THEME_CSS + """
   .to-finish a { color: var(--text); }
   @media (max-width: 599px) {
     /* Moving between trips on the first line, the lookup switches on the next. */
+    .trip-nav { row-gap: 5px; }    /* counted twice around the line break */
     .trip-nav .to-finish { order: 1; }
-    .trip-nav::after { content: ""; order: 2; flex-basis: 100%; margin-top: -10px; }
+    .trip-nav::after { content: ""; order: 2; flex-basis: 100%; }
     .trip-nav .auto-lookup { order: 3; }
   }
   .place-source { margin: 6px 0 0; font-size: 13px; overflow-wrap: anywhere; }
