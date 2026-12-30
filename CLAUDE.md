@@ -106,7 +106,9 @@ server/
   update_python_dependencies.sh  Regenerates both services' hashed requirements.txt
   mileage-ingest/        Flask ingest (app.py), diagnostics SQLite (diag_store.py), Dockerfile
   mileage-viewer/        Flask trip viewer/export + Device health
-                        (app.py, users.py, manage_users.py, trip_log.py, geocoding.py, static/)
+                        (app.py, users.py, manage_users.py, trip_log.py, geocoding.py, known_places.py,
+                        nearby.py, static/)
+  mileage-places/        Optional nearby places helper (places.py, DuckDB); places-cache volume
   mileage-monitor/       Stdlib monitor.py, gelf.py, prometheus.py, loki.py; own state volume
   grafana/               Importable Prometheus scrape config, dashboard, alert examples
   ntfy/server.yml        Optional self-hosted ntfy; deny-all access, ntfy-state volume
@@ -192,8 +194,8 @@ tests and the firmware release check still run:
   `ruff check` (server, tools and install; rules F, E9 and B).
 - Server: `python -m unittest discover -s server/tests`,
   `python tools/generate_error_catalog.py --check`,
-  `node server/tests/test_viewer_map.js`, `node server/tests/test_viewer_places.js`
-  and `node server/tests/test_viewer_annotation.js`.
+  `node server/tests/test_viewer_map.js`, `node server/tests/test_viewer_places.js`,
+  `node server/tests/test_viewer_annotation.js` and `node server/tests/test_viewer_nearby.js`.
   Needs the service requirements installed. Monitor needs no additional
   dependencies and uses fake time, real SQLite, and local fake HTTP receivers
   for ntfy, GELF and Loki.
@@ -454,7 +456,7 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
 - Python dependencies: each service's `requirements.in` lists the packages
   it uses directly; the compiled `requirements.txt` pins every package with
   hashes, and image builds and CI install it with `--require-hashes`.
-  Regenerate both with `server/update_python_dependencies.sh` in the
+  Regenerate all with `server/update_python_dependencies.sh` in the
   `python:3.12-slim` container (`server/README.md`), never on Windows.
 - Unraid: detect `/etc/unraid-version` (`version=` starts with a digit);
   `MILEAGE_PLATFORM=debian|unraid` overrides detection. Root-only, no sudo,
@@ -629,6 +631,7 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   had an annotation saved (`data-autofill`); Use still fills any trip.
   Trip annotations use clearable purpose radios and a panel left of the map
   (above it on narrow windows); shared phone headers use Menu with a no-JS row.
+  Known places and nearby places come with their own rules below.
   No lookup on exports or uploads; never
   use public OSMF Nominatim.
   `/device-health` reads
@@ -637,6 +640,25 @@ Bench-checked 2026-10-18 with Stages 1–3 unless marked; details in
   code/severity filters. Severity/text come from the current startup catalog,
   never stored severity. Missing DB means no diagnostics yet; read/schema/lock
   errors mean unavailable (503 + warning log). No diagnostics writes or recovery.
+- Known places (`known_places.py`): an unsettled trip ending within 100 m of
+  another trip's saved end starts with that destination (one name fills, several
+  are listed). Local data only. A merge teaches only a destination saved on the
+  merge or taken from its last original recording. `track_ends` in
+  `annotations.db` is a derived cache keyed by file size and time.
+  Settled = any saved annotation, now or in `trip_history`, or a closed year.
+  Settled trips are never looked up outside automatically: `lookup_place` refuses
+  `auto=1` for them when the provider is public, `nearby_places` refuses every
+  mode but `manual`. `_unfinished_trips` drives Save & next unfinished.
+- Optional nearby places: `places` Compose profile, `NEARBY_PLACES=none|amazon|microsoft`
+  in `.env` (viewer and helper), default none. `mileage-places` (stdlib HTTP +
+  DuckDB httpfs) has no published port and no access to trips. It reads Overture
+  GeoParquet from the one chosen host only; the host sees file ranges, never the
+  stop. 0.02 degree squares and a per-release file index in `places-cache`
+  (not backed up); one download at a time in a killable child process, 180 s;
+  positions are never logged. The viewer enforces the order on the server: known place,
+  address server (`cached() == ""` means no map there), saved squares, then a
+  download by click or by the per-browser Outside lookup switch (default Off).
+  Results only fill Destination on a click. Keep this order and both opt-ins.
 - Optional monitor: `monitor` Compose profile, stdlib only,
   catalog loaded at startup. `events.db` schema v1 is read with `mode=ro` and
   a 2 s busy timeout; missing means no work, unreadable logs unavailable and

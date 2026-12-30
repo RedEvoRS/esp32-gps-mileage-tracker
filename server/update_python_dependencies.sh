@@ -4,7 +4,7 @@ set -eu
 cd -- "$(dirname -- "$0")"
 python -c 'import sys; assert sys.platform == "linux" and sys.version_info[:2] == (3, 12), "Use the documented Python 3.12 Linux container"'
 python -m pip install --no-cache-dir pip==25.2 pip-tools==7.5.3
-for service in mileage-ingest mileage-viewer; do
+for service in mileage-ingest mileage-viewer mileage-places; do
     (
         cd "$service"
         set -- pip-compile --upgrade --generate-hashes --resolver=backtracking --strip-extras \
@@ -25,10 +25,10 @@ from pathlib import Path
 comment = (
     "# Full dependency lock for Python 3.12 on Linux (amd64 and arm64).\n"
     "# requirements.in lists direct packages; this file pins their dependencies too.\n"
-    "# Image builds and CI check these hashes. Regenerate both locks with\n"
+    "# Image builds and CI check these hashes. Regenerate all locks with\n"
     "# server/update_python_dependencies.sh; see server/README.md.\n"
 )
-for service in ("mileage-ingest", "mileage-viewer"):
+for service in ("mileage-ingest", "mileage-viewer", "mileage-places"):
     path = Path(service) / "requirements.txt"
     path.write_text(comment + path.read_text(encoding="utf-8"), encoding="utf-8")
 PY

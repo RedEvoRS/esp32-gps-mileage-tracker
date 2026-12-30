@@ -4,7 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../mileage-viewer/static/endpoint-places.js'), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
-function setup({auto = false, cached = [], endpoints = ['start', 'end'], storage = new Map(), throws = [], value = 'Unsaved edit', autofill = true} = {}) {
+function setup({auto = false, cached = [], endpoints = ['start', 'end'], storage = new Map(), throws = [], value = 'Unsaved edit', autofill = true, nearby = false} = {}) {
   const autoSwitch = {hidden: true, attributes: {}, textContent: '',
     setAttribute(k, v) { this.attributes[k] = v; }, addEventListener(_, fn) { this.click = fn; }};
   const autoStatus = {textContent: ''};
@@ -28,17 +28,20 @@ function setup({auto = false, cached = [], endpoints = ['start', 'end'], storage
   });
   const calls = [];
   const timers = [];
+  const events = [];
   vm.runInNewContext(source, {setTimeout(fn, delay) { timers.push({fn, delay}); }, localStorage, document: {
-    currentScript: {dataset: auto ? {autoLookup: 'true'} : {}},
-    getElementById(id) { return {'end-suggestion': suggestion, 'auto-lookup': auto ? autoSwitch : null, 'use-end-place': useEnd, 'lookup-both-places': endpoints.length === 2 ? both : null, destination, 'destination-autofill': note}[id]; },
+    dispatchEvent(event) { events.push(event); },
+    currentScript: {dataset: {...(auto ? {autoLookup: 'true'} : {}), ...(nearby ? {autoSwitch: 'true'} : {})}},
+    getElementById(id) { return {'end-suggestion': suggestion, 'auto-lookup': auto || nearby ? autoSwitch : null, 'use-end-place': useEnd, 'lookup-both-places': endpoints.length === 2 ? both : null, destination, 'destination-autofill': note}[id]; },
     querySelector(selector) { return selector === '[data-auto-lookup-status]' ? autoStatus : labels.end; }, querySelectorAll() { return forms; }},
-    FormData: class {constructor(form) { this.form = form; }},
+    CustomEvent: class {constructor(type, {detail}) { this.type = type; this.detail = detail; }},
+    FormData: class {constructor(form) { this.form = form; } append(k, v) { this[k] = v; }},
     fetch(url, options) { return new Promise(resolve => calls.push({url, options, resolve})); }});
   async function respond(index, data, ok = true, status = ok ? 200 : 503) {
     calls[index].resolve({ok, status, async json() { if (data === null) throw Error('not JSON'); return data; }});
     await tick();
   }
-  return {timers, note, suggestion, autoSwitch, autoStatus, storage, forms, labels, both, calls, destination, useEnd, respond,
+  return {events, timers, note, suggestion, autoSwitch, autoStatus, storage, forms, labels, both, calls, destination, useEnd, respond,
     submit(index) { return forms[index].submit({preventDefault() {}}); }};
 }
 async function run() {

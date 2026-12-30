@@ -29,6 +29,7 @@
   const failed = new Set();
   const queued = new Set();
   const queue = [];
+  const automatic = new Set();
   let busy = false;
   forms.forEach(form => { form.querySelector('button').disabled = false; });
   function syncSuggestion(form, text) {
@@ -36,6 +37,10 @@
     if (suggestionLabel) suggestionLabel.textContent = 'End: ' +
       (text === 'No mapped address found.' ? 'no mapped address found' : text);
     if (useEnd) useEnd.disabled = true;
+  }
+  // Nearby places runs only once this end lookup has come up empty.
+  function announceEnd(state) {
+    document.dispatchEvent(new CustomEvent('end-place', {detail: state}));
   }
   async function drain() {
     if (busy) return;
@@ -46,9 +51,12 @@
       const label = container.querySelector('[data-place-label]');
       label.textContent = 'Looking up place…';
       try {
-        const lookup = () => fetch(form.action, {
-          method: 'POST', credentials: 'same-origin', body: new FormData(form),
-        });
+        const lookup = () => {
+          const body = new FormData(form);
+          // The server refuses automatic lookups of saved trips to an outside provider.
+          if (automatic.has(form)) body.append('auto', '1');
+          return fetch(form.action, {method: 'POST', credentials: 'same-origin', body});
+        };
         let response = await lookup();
         let data = await response.json();
         if (response.status === 429 && typeof data.retry_after === 'number' &&
@@ -70,6 +78,7 @@
             useEnd.disabled = !endSuggestion;
             autofill();
           }
+          if (container.dataset.endpoint === 'end') announceEnd(data.label ? 'found' : 'empty');
         }
       } catch (_) {
         failed.add(form);
@@ -80,14 +89,16 @@
           if (useEnd) useEnd.disabled = failed.has(form) || !endSuggestion;
         }
         queued.delete(form);
+        automatic.delete(form);
         updateAutoLookup();
         form.querySelector('button').removeAttribute('aria-disabled');
       }
     }
     busy = false;
   }
-  function enqueue(form) {
+  function enqueue(form, auto = false) {
     if (queued.has(form)) return;
+    if (auto) automatic.add(form);
     failed.delete(form);
     queued.add(form);
     updateAutoLookup();
@@ -102,13 +113,13 @@
     event.preventDefault();
     return enqueue(form);
   }));
-  function lookupMissing() {
-    forms.forEach(form => { if (!completed.has(form)) enqueue(form); });
+  function lookupMissing(auto) {
+    forms.forEach(form => { if (!completed.has(form)) enqueue(form, auto); });
   }
   const both = document.getElementById('lookup-both-places');
   if (both) {
     both.disabled = false;
-    both.addEventListener('click', lookupMissing);
+    both.addEventListener('click', () => lookupMissing(false));
   }
   if (useEnd) useEnd.addEventListener('click', () => {
     if (useEnd.disabled || !endSuggestion || !destination) return;
@@ -119,6 +130,9 @@
     destination.focus();
   });
   const autoAllowed = document.currentScript && document.currentScript.dataset.autoLookup === 'true';
+  // Nearby places obeys the same switch, also without automatic address lookup.
+  const switchAllowed = autoAllowed ||
+    (document.currentScript && document.currentScript.dataset.autoSwitch === 'true');
   const autoSwitch = document.getElementById('auto-lookup');
   const autoStatus = document.querySelector('[data-auto-lookup-status]');
   let autoLookup = true;
@@ -136,12 +150,12 @@
       autoSwitch.textContent = autoLookup ? 'Auto lookup: On' : 'Auto lookup: Off';
       autoSwitch.setAttribute('aria-pressed', String(autoLookup));
     }
-    if (autoStatus) autoStatus.textContent = autoLookup
+    if (autoStatus && autoAllowed) autoStatus.textContent = autoLookup
       ? 'Uncached endpoints are looked up when a trip opens.'
       : 'Automatic lookup is off in this browser. Nothing is sent until you click.';
   }
   if (document.documentElement) document.documentElement.classList.remove('auto-places');
-  if (autoAllowed) {
+  if (switchAllowed) {
     updateAutoLookup();
     if (autoSwitch) {
       autoSwitch.addEventListener('click', () => {
@@ -151,16 +165,17 @@
           else localStorage.setItem('viewer-auto-lookup', 'off');
         } catch (_) {}
         updateAutoLookup();
-        if (autoLookup) {
+        document.dispatchEvent(new CustomEvent('auto-lookup', {detail: autoLookup}));
+        if (autoAllowed && autoLookup) {
           autofill();
-          lookupMissing();
+          lookupMissing(true);
         }
       });
       autoSwitch.hidden = false;
     }
-    if (autoLookup) {
+    if (autoAllowed && autoLookup) {
       autofill();
-      lookupMissing();
+      lookupMissing(true);
     }
   }
 })();

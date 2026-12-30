@@ -156,6 +156,33 @@ required. Single-quote URL and User-Agent values, keep the file private with
 `chmod 600 viewer.env`, then run `docker compose up -d` from the server folder
 to load the changed values. The installer applies its edits on the same run.
 
+### Nearby places
+
+The installer's optional **Nearby places** step is for trips that end where
+your address server has no map, such as a drive out of state. When nothing on
+this server knows the place, the trip page can list businesses and addresses
+near the stop, read from [Overture Maps](https://overturemaps.org/) open data.
+It's free, needs no account or key, and is off unless you turn it on.
+
+If you turn it on, choose where the data is read from: **Amazon** or
+**Microsoft**. Both hold the same data, and only the one you pick is contacted.
+
+- **What the map host sees:** this server's internet address and roughly which
+  area was read, down to a few blocks in a dense city. Your exact stop, trips
+  and notes are never sent.
+- **When it's used:** only when someone clicks **Look nearby outside** on a trip
+  page, or turns on **Outside lookup** there (off at first in every browser).
+  A trip that has been saved is never looked up automatically.
+- **Downloads:** about 100 MB for the first lookup and again after each monthly
+  map release, usually under 10 MB for other new areas. An area already
+  downloaded needs no internet.
+
+Unattended answer: `INSTALL_NEARBY_PLACES=none|amazon|microsoft`. Without it,
+new installs stay off and reruns keep the current setting.
+
+Rerun the installer to change it. How it chooses what to show is in
+[server/README.md](server/README.md#nearby-places); setup by hand is in the
+[Debian runbook](DEPLOY_DEBIAN.md#nearby-places), with the same commands run as root.
 
 ## Step 1 — Install with `setup.sh`
 

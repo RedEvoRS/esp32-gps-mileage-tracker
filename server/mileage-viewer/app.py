@@ -101,6 +101,8 @@ from common.trip_summary import distance_sides
 from common.diagnostics import CatalogError, is_device_retired, load_catalog, read_retired_devices
 from geocoding import Geocoder, GeocodeError
 from diagnostics_settings import DiagnosticsSettings, WARNING as SETTINGS_WARNING
+import known_places
+from nearby import Nearby, NearbyError
 import trip_log
 import trip_merges
 import users
@@ -122,6 +124,7 @@ DATA_ROOT = Path(os.environ.get("INGEST_DATA_ROOT", "/data"))
 DB_PATH = Path(os.environ.get("VIEWER_DB_PATH", "/db/annotations.db"))
 DIAGNOSTICS_SETTINGS = DiagnosticsSettings(DB_PATH)
 GEOCODER = Geocoder(DB_PATH)
+NEARBY = Nearby()
 
 # --- Display timezone -----------------------------------------------
 # Trips are STORED in UTC (that's what the GPX carries and what the
@@ -194,6 +197,7 @@ ENDPOINT_ROLES = {
     "trip_gpx": {"admin", "editor"},
     "annotate": {"admin", "editor"},
     "lookup_place": {"admin", "editor"},
+    "nearby_places": {"admin", "editor"},
     "merge_trip": {"admin", "editor"},
     "split_trip": {"admin", "editor"},
     "undo_unused_merge": {"admin"},
@@ -331,6 +335,7 @@ def init_db():
         users.init_schema(conn)
         DiagnosticsSettings.init_schema(conn)
         Geocoder.init_schema(conn)
+        known_places.init_schema(conn)
         trip_merges.init_schema(conn)
         trip_log.init_schema(conn)
         # Failed-login tracking. This lives in SQLite, not in a module
@@ -1410,7 +1415,7 @@ def _require_counted_month_address():
         return None
     if request.method not in ("GET", "HEAD"):
         message = "This month address is an extra link. Reopen the trip from the trip list before making changes."
-        if request.endpoint == "lookup_place":
+        if request.endpoint in ("lookup_place", "nearby_places"):
             return jsonify(error=message), 409
         abort(409, description=message)
     target = url_for(request.endpoint, **{**address, "ym": chosen})
@@ -2097,6 +2102,54 @@ def _ever_annotated(conn, trip):
     return False
 
 
+def _settled(conn, trip, closed):
+    """Whether a trip is finished business: ever saved, or in a closed year.
+
+    Nothing is looked up outside the home network on its own for these.
+    """
+    return _ever_annotated(conn, trip) or locked_year(trip, closed) is not None
+
+
+def _unfinished_trips(conn, trips, year, closed):
+    """Unsettled trips in list order. The same rule as _settled, for a whole list."""
+    if year:
+        trips, _ = year_members(trips, [], year)
+    trips = [t for t in trips if not t.get("removal") and not trip_merges.annotated(t)]
+    if not trips:
+        return []
+    saved = {row[0] for row in conn.execute(
+        "SELECT DISTINCT trip_key FROM trip_history WHERE action = 'annotate'")}
+    # A merge keeps the history of the keys that now lead to it.
+    saved |= {trip_merges.canonical_key(conn, alias)
+              for (alias,) in conn.execute("SELECT alias_key FROM trip_merge_aliases") if alias in saved}
+    return [t for t in trips
+            if not saved.intersection((t["trip_key"], *t.get("parts", ())))
+            and not (closed and locked_year(t, closed))]
+
+
+def _next_unfinished(trip_key, trips, unfinished):
+    """The next unfinished trip down the list, starting again at the top."""
+    order = {t["trip_key"]: index for index, t in enumerate(trips)}
+    here = order.get(trip_key, -1)
+    others = [t for t in unfinished if t["trip_key"] != trip_key]
+    return next((t for t in others if order[t["trip_key"]] > here), others[0] if others else None)
+
+
+def _known_places(trip, trips=None):
+    """Places saved on other trips that end where this one does."""
+    with closing(sqlite3.connect(DB_PATH, timeout=30)) as conn:
+        if not conn.execute("SELECT EXISTS (SELECT 1 FROM annotations WHERE destination <> '') "
+                            "OR EXISTS (SELECT 1 FROM trip_merges WHERE destination <> '')").fetchone()[0]:
+            return []
+
+    def read_end(key):
+        ym, trip_id = key.split("/")
+        ends = track_endpoints({"ym": ym, "id": trip_id})
+        return (ends["end_latitude"], ends["end_longitude"]) if ends else None
+
+    return known_places.find(DB_PATH, DATA_ROOT, trip, load_trips()[0] if trips is None else trips, read_end)
+
+
 def _last_edited(conn, trip):
     """Find the latest edit across a trip's current and historical merge keys."""
     return _last_edited_lookup(conn)(trip)
@@ -2511,13 +2564,22 @@ def is_short_trip(trip):
     return _is_number(distance) and 0 <= distance < SHORT_TRIP_MILES
 
 
+def saved_on(count):
+    return f"Saved on {count} trip{'' if count == 1 else 's'}"
+
+
+def fmt_feet(meters):
+    # Parking spots and GPS are not exact; tens of feet are honest.
+    return f"{max(10, round(meters * 3.28084, -1)):.0f} ft"
+
+
 app.jinja_env.globals.update(
     fmt_date=fmt_date, fmt_day=fmt_day, fmt_trip_date=fmt_trip_date, fmt_duration=fmt_duration,
     fmt_speed=fmt_speed, csrf_token=_csrf_token, annotation_max=ANNOTATION_MAX_CHARS,
     fmt_uptime=fmt_uptime, storage_label=storage_label, split_version=split_version,
     snapshot_counters=snapshot_counters,
     year_distance_note=year_distance_note,
-    is_short_trip=is_short_trip,
+    is_short_trip=is_short_trip, saved_on=saved_on, fmt_feet=fmt_feet,
     short_trip_title=SHORT_TRIP_TITLE,
 )
 
@@ -2771,6 +2833,26 @@ BASE_CSS = THEME_CSS + """
   }
   .end-suggestion { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 13px; overflow-wrap: anywhere; }
   .end-suggestion .btn { padding: 4px 10px; flex: none; white-space: nowrap; }
+  .to-finish { align-self: center; font-weight: 600; }
+  .to-finish a { color: var(--text); }
+  .place-source { margin: 6px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+  .place-source b { color: var(--auto-on-text); }
+  .place-source:empty { display: none; }
+  .place-choices { display: grid; gap: 5px; margin-top: 6px; }
+  .place-choices:empty { display: none; }
+  .place-choices button { display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    padding: 7px 10px; border: 1px solid var(--input-border); border-radius: 6px; background: var(--input-bg);
+    color: var(--input-text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+  .place-choices button:hover { background: var(--row-hover-bg); }
+  .place-choices button[aria-pressed="true"] { outline: 2px solid var(--auto-on-text); outline-offset: -2px; }
+  .place-choices button:focus-visible, .link-button:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+  .place-choices small { display: block; color: var(--muted); font-size: 13px; }
+  .place-choices i { font-style: normal; font-size: 13px; white-space: nowrap; }
+  .link-button { background: none; border: 0; padding: 4px 0; color: var(--text); font: inherit; font-size: 13px;
+    text-decoration: underline; cursor: pointer; }
+  .link-button[hidden] { display: none; }
+  .nearby-credit { font-size: 12px; margin: 6px 0 0; }
+  .save-row { display: flex; flex-wrap: wrap; gap: 8px; }
   .autofill-note { margin: 4px 0 0; font-size: 13px; font-weight: 600; color: var(--auto-on-text); }
   .purpose-choices { border: 0; padding: 0; margin: 10px 0 0; display: flex; gap: 6px; flex-wrap: wrap; }
   .purpose-choices legend { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
@@ -3067,7 +3149,7 @@ LIST_HTML = """
 TRIP_HTML = """
 <!doctype html><html><head><meta charset="utf-8"><title>Trip {{ t.get('trip_id') or t.id }}</title>
 """ + THEME_HEAD + """
-{% if geocoder_enabled and geocoder_auto_lookup and places and not removal %}
+{% if geocoder_auto_lookup and places and not removal %}
 <script>
   try {
     if (localStorage.getItem('viewer-auto-lookup') !== 'off')
@@ -3093,11 +3175,16 @@ TRIP_HTML = """
   <nav class="trip-nav" aria-label="Trip navigation">
     {% if previous_trip %}<a class="btn" href="{{ url_for('trip_view', ym=previous_trip.ym, trip_id=previous_trip.id, year=year or '') }}">← Previous</a>
     {% else %}<span class="btn" aria-disabled="true">← Previous</span>{% endif %}
-    {% if geocoder_enabled and geocoder_auto_lookup %}
+    {% if geocoder_auto_lookup or nearby %}
     <button id="auto-lookup" class="btn auto-lookup" type="button" aria-pressed="true" hidden>Auto lookup: On</button>
+    {% endif %}
+    {% if nearby %}
+    <button id="outside-lookup" class="btn auto-lookup" type="button" aria-pressed="false" hidden
+      title="When nothing on this server knows the place, download map data for the area around the trip's end">Outside lookup: Off</button>
     {% endif %}
     {% if next_trip %}<a class="btn" href="{{ url_for('trip_view', ym=next_trip.ym, trip_id=next_trip.id, year=year or '') }}">Next →</a>
     {% else %}<span class="btn" aria-disabled="true">Next →</span>{% endif %}
+    {% if unfinished %}<span class="to-finish">{% if next_unfinished and settled %}<a href="{{ url_for('trip_view', ym=next_unfinished.ym, trip_id=next_unfinished.id, year=year or '') }}">{{ unfinished|length }} to finish</a>{% else %}{{ unfinished|length }} to finish{% endif %}</span>{% endif %}
   </nav>
   {% endif %}
   <div class="trip-info"><div class="trip-title">
@@ -3156,16 +3243,44 @@ TRIP_HTML = """
       <label class="purpose-choice purpose-none"><input type="radio" name="category" value="" {% if not t.category %}checked{% endif %}><span>None</span></label>
     </fieldset>
     <label for="destination">Destination / place</label>
-    <input type="text" name="destination" id="destination"{% if destination_autofill %} data-autofill="true"{% endif %} maxlength="{{ annotation_max }}" value="{{ t.destination or '' }}">
+    <input type="text" name="destination" id="destination"{% if destination_autofill %} data-autofill="true"{% endif %} maxlength="{{ annotation_max }}" value="{{ t.destination or (known[0].name if known|length == 1 else '') }}">
+    {% if known|length == 1 %}
+    <p class="place-source" id="known-place"><b>Been here before</b>
+      <span class="muted">{{ saved_on(known[0].trips) }}, {{ fmt_feet(known[0].meters) }} away. Check it, then Save.</span>
+      <button type="button" class="link-button" id="other-place" hidden>Change</button></p>
+    {% elif known %}
+    <div id="known-place"><p class="place-source">You've saved {{ known|length }} places close by. Which one?</p>
+    <div class="place-choices">{% for place in known %}
+      <button type="button" data-place="{{ place.name }}"><span><b>{{ place.name }}</b><small>{{ saved_on(place.trips) }}</small></span><i>{{ fmt_feet(place.meters) }}</i></button>{% endfor %}
+    </div>
+    <button type="button" class="link-button" id="other-place" hidden>Somewhere else</button></div>
+    {% endif %}
+    <div id="other-places"{% if known %} data-after-known="true"{% endif %}>
     {% if geocoder_enabled and 'end' in places %}
     <div class="end-suggestion"><span role="status" id="end-suggestion">End: {% if places['end'] is none %}not looked up yet{% elif places['end'] %}{{ places['end'] }}{% else %}no mapped address found{% endif %}</span>
     <button type="button" class="btn secondary" id="use-end-place"
       {% if not places.get('end') %}disabled{% endif %}>Use</button></div>
     <p class="autofill-note" id="destination-autofill" role="status" hidden>Filled from the end suggestion. Check it, then Save.</p>
     {% endif %}
+    {% if nearby %}
+    <div id="nearby-places" data-url="{{ url_for('nearby_places', ym=t.ym, trip_id=t.id) }}"
+      data-csrf="{{ csrf_token() }}" data-automatic="{{ 'false' if settled or known else 'true' }}"
+      data-end="{% if not geocoder_enabled or places.get('end') == '' %}empty{% elif places.get('end') %}found{% else %}waiting{% endif %}">
+      <p class="place-source" role="status" data-nearby-status></p>
+      <div class="place-choices" data-nearby-choices></div>
+      <button type="button" class="link-button" data-nearby-button hidden>Look nearby outside</button>
+      <p class="muted nearby-credit" data-nearby-credit hidden>Nearby data:
+        <a href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noopener noreferrer">© Overture Maps Foundation and its sources</a>. It can be wrong or out of date.</p>
+    </div>
+    {% endif %}
+    </div>
     <label for="purpose_note">Note (e.g. "Client visit — Acme Corp")</label>
     <textarea name="purpose_note" id="purpose_note" rows="3" maxlength="{{ annotation_max }}">{{ t.purpose_note or "" }}</textarea>
-    <p><button class="btn" type="submit">Save</button></p>
+    <p class="save-row">{% if not settled and next_unfinished %}
+      <button class="btn" type="submit" name="next" value="1" data-needs-purpose>Save &amp; next unfinished</button>
+      <button class="btn secondary" type="submit">Save</button>
+      <a class="btn secondary" href="{{ url_for('trip_view', ym=next_unfinished.ym, trip_id=next_unfinished.id, year=year or '') }}">Skip</a>
+      {% else %}<button class="btn" type="submit">Save</button>{% endif %}</p>
   </form>
   {% endif %}
   </div><div class="trip-map">
@@ -3187,6 +3302,11 @@ TRIP_HTML = """
     <h3 id="places-heading">Recorded endpoint places</h3>
     <p class="muted">Suggestions describe nearby mapped objects, not verified businesses or
       corrected parking locations. Check them before using them in a mileage record.</p>
+    {% if nearby %}
+    <p>When nothing on this server knows the place, Nearby places can read open map data from {{ nearby.source_name }}.
+      Your exact stop, trips and notes are never sent. {{ nearby.source_name }} sees this server's internet address and
+      roughly which area was read. A saved trip is never looked up this way unless you click.</p>
+    {% endif %}
     {% if geocoder_enabled %}
     <p>Each lookup sends only that endpoint's coordinates to the address provider configured
       by your server administrator. Results are saved locally. <span data-auto-lookup-status>{% if geocoder_auto_lookup %}Uncached endpoints are looked up when a trip opens.{% else %}Nothing is sent until you click.{% endif %}</span></p>
@@ -3273,8 +3393,11 @@ TRIP_HTML = """
 </div>
 
 <script src="{{ url_for('static', filename='trip-annotation.js') }}"></script>
-{% if geocoder_enabled %}
-<script src="{{ url_for('static', filename='endpoint-places.js') }}"{% if geocoder_auto_lookup %} data-auto-lookup="true"{% endif %}></script>
+{% if nearby %}
+<script src="{{ url_for('static', filename='nearby-places.js') }}"></script>
+{% endif %}
+{% if geocoder_enabled or nearby %}
+<script src="{{ url_for('static', filename='endpoint-places.js') }}"{% if geocoder_auto_lookup %} data-auto-lookup="true"{% elif nearby %} data-auto-switch="true"{% endif %}></script>
 {% endif %}
 {% if t.has_gpx %}
 <script src="{{ url_for('static', filename='leaflet.js') }}"></script>
@@ -4694,8 +4817,9 @@ def trip_view(ym, trip_id):
     with closing(sqlite3.connect(DB_PATH, timeout=30)) as conn:
         conn.row_factory = sqlite3.Row
         last_edited = _last_edited(conn, t)
-        destination_autofill = not _ever_annotated(conn, t)
         closed = trip_log.closed_years(conn)
+        settled = _settled(conn, t, closed)
+        unfinished = [] if t.get("removal") else _unfinished_trips(conn, trips, year, closed)
     lock_year = locked_year(t, closed) if closed else None
     year_lock = {"year": lock_year, **closed[lock_year]} if lock_year else None
     if t.get("removal"):
@@ -4704,9 +4828,13 @@ def trip_view(ym, trip_id):
                                       year_lock=year_lock)
     merge_next, merge_block_reason = trip_merges.next_trip(t, trips, unreadable, removed_trips)
     older_trip, newer_trip = trip_neighbours(t["trip_key"], trips, year)
+    # Local records come first, and only for a trip nobody has saved yet.
+    known = []
+    if not settled:
+        known = _known_places(t, trips if full is not None else None)
     places = {}
+    endpoints = track_endpoints(t) if GEOCODER.enabled or NEARBY.enabled else {}
     if GEOCODER.enabled:
-        endpoints = track_endpoints(t)
         for endpoint in ("start", "end"):
             if f"{endpoint}_latitude" in endpoints:
                 places[endpoint] = GEOCODER.cached(
@@ -4714,16 +4842,19 @@ def trip_view(ym, trip_id):
                 )
     return render_template_string(TRIP_HTML, t=t, categories=CATEGORIES, year=year,
                                   previous_trip=newer_trip, next_trip=older_trip,
-                                  geocoder_enabled=GEOCODER.enabled, geocoder_auto_lookup=GEOCODER_AUTO_LOOKUP, places=places, merge_next=merge_next,
+                                  geocoder_enabled=GEOCODER.enabled, places=places, merge_next=merge_next,
+                                  geocoder_auto_lookup=GEOCODER.enabled and GEOCODER_AUTO_LOOKUP and not (
+                                      GEOCODER.outside and (settled or known)),
+                                  settled=settled, known=known, unfinished=unfinished,
+                                  next_unfinished=_next_unfinished(t["trip_key"], trips, unfinished),
+                                  nearby=NEARBY if NEARBY.enabled and "end_latitude" in endpoints else None,
                                   merge_block_reason=merge_block_reason,
-                                  last_edited=last_edited, year_lock=year_lock, destination_autofill=destination_autofill,
+                                  last_edited=last_edited, year_lock=year_lock, destination_autofill=not settled and not known,
                                   merge_conflict=bool(merge_next and trip_merges.annotated(t) and trip_merges.annotated(merge_next)))
 
 
-@app.route("/trip/<ym>/<trip_id>/lookup-place", methods=["POST"])
-def lookup_place(ym, trip_id):
-    # Coordinates and provider are always server-selected. This is not an
-    # arbitrary geocoding proxy, even for an authenticated browser.
+def _trip_for_lookup(ym, trip_id):
+    """The live trip a place lookup is for; removed and unknown trips stop here."""
     _safe_trip_paths(ym, trip_id)
     with closing(sqlite3.connect(DB_PATH, timeout=30)) as conn:
         if g.role == "admin":
@@ -4731,7 +4862,21 @@ def lookup_place(ym, trip_id):
         elif trip_log.removal(conn, trip_merges.canonical_key(conn, f"{ym}/{trip_id}")):
             # An everyday lookup must not reveal whether this address was removed.
             abort(404)
-    t = resolved_trip(ym, trip_id)
+    return resolved_trip(ym, trip_id)
+
+
+@app.route("/trip/<ym>/<trip_id>/lookup-place", methods=["POST"])
+def lookup_place(ym, trip_id):
+    # Coordinates and provider are always server-selected. This is not an
+    # arbitrary geocoding proxy, even for an authenticated browser.
+    t = _trip_for_lookup(ym, trip_id)
+    if request.form.get("auto") == "1" and GEOCODER.outside:
+        # The page doesn't ask in these cases; an old tab still might.
+        with closing(sqlite3.connect(DB_PATH, timeout=30)) as conn:
+            conn.row_factory = sqlite3.Row
+            settled = _settled(conn, t, trip_log.closed_years(conn))
+        if settled:
+            return jsonify(error=SETTLED_LOOKUP), 409
     endpoint = request.form.get("endpoint", "")
     if endpoint not in ("start", "end"):
         return jsonify(error="Choose the start or end endpoint."), 400
@@ -4746,6 +4891,49 @@ def lookup_place(ym, trip_id):
                     {"Retry-After": str(math.ceil(exc.retry_after))})
         return jsonify(error=str(exc)), exc.status
     return jsonify(label=label)
+
+
+SETTLED_LOOKUP = "This trip is already saved, so it isn't looked up outside automatically."
+
+
+@app.route("/trip/<ym>/<trip_id>/nearby-places", methods=["POST"])
+def nearby_places(ym, trip_id):
+    """Overture places near the trip's end, from saved map squares or a download.
+
+    mode "local" never leaves this server, "auto" may download for an
+    unfinished trip once every local source has come up empty, and "manual" is
+    a person's click. The order is enforced here, not only by the page.
+    """
+    mode = request.form.get("mode", "")
+    if mode not in ("local", "auto", "manual"):
+        return jsonify(error="Choose how to look up nearby places."), 400
+    t = _trip_for_lookup(ym, trip_id)
+    if not NEARBY.enabled:
+        return jsonify(error="Nearby places is not turned on."), 503
+    with closing(sqlite3.connect(DB_PATH, timeout=30)) as conn:
+        conn.row_factory = sqlite3.Row
+        closed = trip_log.closed_years(conn)
+        lock_year = locked_year(t, closed)
+        settled = _settled(conn, t, closed)
+    if lock_year:
+        return jsonify(error=f"{lock_year} is closed for edits."), 409
+    end = track_endpoints(t)
+    if not end:
+        return jsonify(error="This recording has no valid endpoint to look up."), 422
+    latitude, longitude = end["end_latitude"], end["end_longitude"]
+    if mode != "manual":
+        if settled:
+            return jsonify(error=SETTLED_LOOKUP), 409
+        # An empty saved label means the address server has no map there. No
+        # saved label means it hasn't answered yet, or its lookup failed.
+        if GEOCODER.enabled and GEOCODER.cached(latitude, longitude) != "":
+            return jsonify(error="The address lookup comes first."), 409
+        if _known_places(t):
+            return jsonify(error="A place you know is close by."), 409
+    try:
+        return jsonify(NEARBY.lookup(latitude, longitude, download=mode != "local"))
+    except NearbyError as exc:
+        return jsonify(error=str(exc)), 503
 
 
 @app.route("/gpx/<ym>/<trip_id>")
@@ -4834,6 +5022,15 @@ def annotate(ym, trip_id):
                              (key, category, note, destination, stamp))
             trip_log.record(conn, key, "annotate", {"before": before, "after": after},
                             actor=g.user, actor_role=g.role)
+    # Without a purpose the trip isn't finished, so stay on it.
+    if request.form.get("next") and category:
+        trips, _ = load_trips()
+        with closing(sqlite3.connect(DB_PATH, timeout=30)) as conn:
+            conn.row_factory = sqlite3.Row
+            unfinished = _unfinished_trips(conn, trips, year, trip_log.closed_years(conn))
+        following = _next_unfinished(key, trips, unfinished)
+        if following:
+            return redirect(url_for("trip_view", ym=following["ym"], trip_id=following["id"], year=year or ""))
     return redirect(url_for("trip_view", ym=ym, trip_id=trip_id, year=year or ""))
 
 

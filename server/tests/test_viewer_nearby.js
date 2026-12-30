@@ -1,0 +1,126 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const source = fs.readFileSync(path.join(__dirname, '../mileage-viewer/static/nearby-places.js'), 'utf8');
+const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+class Element {
+  constructor() { this.children = []; this.attributes = {}; this.handlers = {}; this.dataset = {}; this.hidden = true; this.text = ''; }
+  set textContent(value) { this.text = value; if (value === '') this.children = []; }
+  get textContent() { return this.text; }
+  setAttribute(k, v) { this.attributes[k] = v; }
+  addEventListener(type, fn) { this.handlers[type] = fn; }
+  append(...items) { this.children.push(...items); }
+  click() { return this.handlers.click(); }
+}
+
+function setup({end = 'empty', automatic = 'true', storage = {}, blocked = false} = {}) {
+  const parts = {status: new Element(), choices: new Element(), button: new Element(), credit: new Element()};
+  const root = {dataset: {url: '/nearby', csrf: 'token', end, automatic},
+    querySelector(s) { return parts[s.match(/data-nearby-(\w+)/)[1]]; }};
+  const outside = new Element();
+  const destination = {value: '', events: [], dispatchEvent(e) { this.events.push(e.type); }};
+  const listeners = {};
+  const calls = [];
+  const timers = [];
+  const store = new Map(Object.entries(storage));
+  const guard = fn => (...args) => { if (blocked) throw Error('blocked'); return fn(...args); };
+  vm.runInNewContext(source, {
+    localStorage: {getItem: guard(k => store.has(k) ? store.get(k) : null), setItem: guard((k, v) => store.set(k, v)),
+      removeItem: guard(k => store.delete(k))},
+    setTimeout(fn) { timers.push(fn); },
+    Event: class { constructor(type) { this.type = type; } },
+    FormData: class { append(k, v) { this[k] = v; } },
+    fetch(url, options) { return new Promise((resolve, reject) => calls.push({url, mode: options.body.mode, csrf: options.body.csrf_token, resolve, reject})); },
+    document: {getElementById: id => ({'nearby-places': root, 'outside-lookup': outside, destination})[id],
+      createElement: () => new Element(), addEventListener(type, fn) { listeners[type] = fn; }},
+  });
+  return {...parts, outside, destination, calls, timers, store,
+    emit(type, detail) { listeners[type]({detail}); },
+    async reply(data) { calls.at(-1).resolve({json: async () => data}); await tick(); }};
+}
+const ON = {'viewer-outside-lookup': 'on'};
+const READY = {state: 'ready', places: [{name: '<b>Placeholder Diner</b>', address: '100 Example St', meters: 29}, {name: 'Sample Shop', address: '', meters: 1}],
+  address: {address: '102 Example St', meters: 18}};
+
+async function run() {
+  // Off until turned on in this browser: only this server is asked.
+  const off = setup();
+  assert.equal(off.outside.textContent, 'Outside lookup: Off');
+  assert.equal(off.outside.hidden, false);
+  assert.deepEqual(off.calls.map(c => [c.url, c.mode, c.csrf]), [['/nearby', 'local', 'token']]);
+  await off.reply({state: 'missing'});
+  assert.equal(off.button.hidden, false);
+  assert.equal(off.calls.length, 1);
+  off.outside.click();
+  assert.equal(off.store.get('viewer-outside-lookup'), 'on');
+  assert.equal(off.outside.attributes['aria-pressed'], 'true');
+  assert.equal(off.calls.at(-1).mode, 'auto', 'switching on looks up this trip');
+  await off.reply({state: 'downloading'});
+  assert.match(off.status.textContent, /can take a minute/);
+  assert.equal(off.button.hidden, true);
+  off.timers.pop()(); await tick();
+  assert.equal(off.calls.at(-1).mode, 'auto', 'it asks again until the download ends');
+  await off.reply(READY);
+  assert.equal(off.choices.children.length, 3);
+  assert.equal(off.credit.hidden, false);
+  assert.equal(off.destination.value, '', 'nothing is filled until someone picks');
+  const [first, second, nearest] = off.choices.children;
+  assert.equal(first.children[0].children[0].textContent, '<b>Placeholder Diner</b>', 'names are text');
+  assert.equal(first.children[1].textContent, '100 ft');
+  assert.equal(second.children[1].textContent, '10 ft');
+  first.click();
+  assert.equal(off.destination.value, '<b>Placeholder Diner</b>, 100 Example St');
+  assert.deepEqual(off.destination.events, ['input'], 'counts as an edit, so autofill leaves it alone');
+  second.click(); assert.equal(off.destination.value, 'Sample Shop');
+  nearest.click(); assert.equal(off.destination.value, '102 Example St');
+  assert.deepEqual(off.choices.children.map(c => c.attributes['aria-pressed']), ['false', 'false', 'true']);
+
+  assert.equal(setup({storage: ON}).calls[0].mode, 'auto');
+  assert.equal(setup({storage: {...ON, 'viewer-auto-lookup': 'off'}}).calls[0].mode, 'local', 'both switches are needed');
+  assert.equal(setup({blocked: true}).calls[0].mode, 'local', 'blocked storage means off');
+
+  // Local lookups come first.
+  const waiting = setup({end: 'waiting', storage: ON});
+  assert.equal(waiting.calls.length, 0);
+  waiting.emit('end-place', 'found'); assert.equal(waiting.calls.length, 0);
+  waiting.emit('end-place', 'empty'); assert.equal(waiting.calls[0].mode, 'auto');
+  assert.equal(setup({end: 'found', storage: ON}).calls.length, 0);
+
+  // Auto lookup switched off in a browser that blocks storage must still count.
+  const switched = setup({end: 'waiting', storage: ON});
+  switched.emit('auto-lookup', false);
+  switched.emit('end-place', 'empty');
+  assert.equal(switched.calls[0].mode, 'local');
+
+  // Saved trips and known places: only a click.
+  const saved = setup({automatic: 'false', storage: ON});
+  saved.outside.click(); saved.outside.click(); saved.emit('auto-lookup', true); saved.emit('end-place', 'empty');
+  assert.equal(saved.calls.length, 0);
+  assert.equal(saved.button.hidden, false);
+  saved.button.click(); saved.button.click();
+  assert.deepEqual(saved.calls.map(c => c.mode), ['manual']);
+  await saved.reply({error: 'A plain message.'});
+  assert.equal(saved.status.textContent, 'A plain message.');
+  assert.equal(saved.button.hidden, false);
+  saved.button.click();
+  await saved.reply({state: 'failed'});
+  assert.match(saved.status.textContent, /Couldn't get map data/);
+  saved.button.click();
+  saved.calls.at(-1).reject(Error('network')); await tick();
+  assert.match(saved.status.textContent, /Check your session/);
+  saved.button.click();
+  await saved.reply({state: 'ready', places: [], address: null});
+  assert.match(saved.status.textContent, /Nothing mapped close by/);
+  assert.equal(saved.credit.hidden, true);
+
+  // Switched on while the local check was still running.
+  const race = setup();
+  race.outside.click();
+  assert.equal(race.calls.length, 1);
+  await race.reply({state: 'missing'});
+  assert.equal(race.calls.at(-1).mode, 'auto');
+  console.log('Nearby places: 1 suite passed (switches, local first, polling, choices, inert text, saved trips, failures).');
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });

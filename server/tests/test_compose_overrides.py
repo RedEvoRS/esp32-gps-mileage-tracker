@@ -131,7 +131,7 @@ class ComposeOverrideTests(unittest.TestCase):
 
     def test_production_defaults_unchanged_when_unset_or_empty(self):
         self.assertEqual(set(self.services),
-                         {"mileage-ingest", "mileage-viewer", "mileage-monitor", "ntfy"})
+                         {"mileage-ingest", "mileage-viewer", "mileage-monitor", "mileage-places", "ntfy"})
         for env in ({}, {
             "INGEST_CONTAINER_NAME": "", "VIEWER_CONTAINER_NAME": "",
             "INGEST_PORT": "", "VIEWER_PORT": "",
@@ -187,15 +187,23 @@ class ComposeOverrideTests(unittest.TestCase):
     def test_volumes_and_networks_are_project_scoped(self):
         volume_lines = self.sections["volumes"]
         volume_names = [line.strip()[:-1] for line in volume_lines if re.match(r"^  [a-z0-9_-]+:$", line)]
-        self.assertEqual(set(volume_names), {"ingest-settings", "viewer-db", "monitor-state", "ntfy-state"})
+        self.assertEqual(set(volume_names), {"ingest-settings", "viewer-db", "places-cache", "monitor-state", "ntfy-state"})
         self.assertFalse(any(re.match(r"^\s+name:", line) for line in volume_lines),
                          "Named volumes must stay project-scoped without a fixed name:")
         self.assertNotIn("networks", self.sections)
-        # Default stack runs ingest + viewer only; monitor and ntfy stay profile-gated.
+        # Default stack runs ingest + viewer only; the optional services stay profile-gated.
         self.assertIsNone(extract_scalar(self.services["mileage-ingest"], "profiles", {}))
         self.assertIsNone(extract_scalar(self.services["mileage-viewer"], "profiles", {}))
         self.assertEqual(extract_scalar(self.services["mileage-monitor"], "profiles", {}), '["monitor"]')
         self.assertEqual(extract_scalar(self.services["ntfy"], "profiles", {}), '["ntfy"]')
+        self.assertEqual(extract_scalar(self.services["mileage-places"], "profiles", {}), '["places"]')
+
+    def test_nearby_places_is_private_and_off_by_default(self):
+        places = "\n".join(self.services["mileage-places"])
+        for forbidden in ("ports:", "env_file", "./data", "viewer-db", "container_name"):
+            self.assertNotIn(forbidden, places)
+        for service in ("mileage-places", "mileage-viewer"):
+            self.assertIn("NEARBY_PLACES=${NEARBY_PLACES:-none}", "\n".join(self.services[service]))
 
     def test_env_example_documents_commented_override_keys(self):
         example = ENV_EXAMPLE.read_text(encoding="utf-8")

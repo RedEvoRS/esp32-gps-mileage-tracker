@@ -19,7 +19,10 @@ function setup(values, checkedValue) {
     });
     return input;
   });
+  const next = {disabled: null};
   vm.runInNewContext(source, {document: {
+    querySelector(selector) { return selector === '[data-needs-purpose]' ? next : null; },
+    getElementById() { return null; },
     querySelectorAll(selector) { return selector === '.purpose-choices input' ? inputs : []; }}});
   const by = value => inputs.find(input => input.value === value);
   function checked() {
@@ -36,7 +39,7 @@ function setup(values, checkedValue) {
     input.handlers.click();
     if (!before) input.handlers.change();
   }
-  return {click, checked};
+  return {click, checked, next};
 }
 
 const purposes = ['', 'business', 'medical'];

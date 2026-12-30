@@ -30,12 +30,15 @@ mileage-viewer/**
 !mileage-viewer/users.py
 !mileage-viewer/manage_users.py
 !mileage-viewer/diagnostics_settings.py
+!mileage-viewer/known_places.py
+!mileage-viewer/nearby.py
 !mileage-viewer/static/
 mileage-viewer/static/**
 !mileage-viewer/static/leaflet.js
 !mileage-viewer/static/leaflet.css
 !mileage-viewer/static/gpx.js
 !mileage-viewer/static/endpoint-places.js
+!mileage-viewer/static/nearby-places.js
 !mileage-viewer/static/trip-annotation.js
 !mileage-monitor/
 mileage-monitor/**
@@ -46,6 +49,11 @@ mileage-monitor/**
 !mileage-monitor/loki.py
 !mileage-monitor/shared.py
 !mileage-monitor/settings_rules.py
+!mileage-places/
+mileage-places/**
+!mileage-places/Dockerfile
+!mileage-places/requirements.txt
+!mileage-places/places.py
 !common/
 common/**
 !common/__init__.py

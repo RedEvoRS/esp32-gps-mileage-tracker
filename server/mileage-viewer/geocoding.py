@@ -79,6 +79,13 @@ class Geocoder:
     def enabled(self):
         return bool(self.url)
 
+    @property
+    def outside(self):
+        """Whether lookups leave the home network (a third-party provider)."""
+        from common.settings import geocoder_public_host
+
+        return self.enabled and geocoder_public_host(self.url)
+
     @staticmethod
     def init_schema(conn):
         conn.execute("""CREATE TABLE IF NOT EXISTS geocode_cache (

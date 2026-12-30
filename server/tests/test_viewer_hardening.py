@@ -49,7 +49,7 @@ class ViewerHardeningTests(unittest.TestCase):
             (folder / f"drive.{extension}").write_bytes((original / f"drive.{extension}").read_bytes())
         routes = [("GET", "/trip/{key}"), ("GET", "/gpx/{key}")]
         routes += [("POST", "/trip/{key}/" + action) for action in
-                   ("annotate", "remove", "restore", "lookup-place", "merge", "split")]
+                   ("annotate", "remove", "restore", "lookup-place", "nearby-places", "merge", "split")]
         routes.append(('POST', '/admin/year/2026/moved-removal/{key}/restore'))
         tables = ("annotations", "trip_removals", "trip_history", "trip_merges", "trip_merge_parts")
         with closing(sqlite3.connect(self.db)) as conn:
@@ -1790,7 +1790,7 @@ class ViewerHardeningTests(unittest.TestCase):
         self.signed_in("admin")
         rules = [rule for rule in self.viewer.app.url_map.iter_rules()
                  if {"ym", "trip_id"} <= rule.arguments]
-        self.assertEqual(len(rules), 8)  # Two reads and six state-changing routes.
+        self.assertEqual(len(rules), 9)  # Two reads and seven POST routes.
         with closing(sqlite3.connect(self.db)) as conn:
             before = list(conn.iterdump())
         for rule in rules:
@@ -1811,7 +1811,7 @@ class ViewerHardeningTests(unittest.TestCase):
                         })
                         self.assertEqual(response.status_code, 409)
                         message = "This month address is an extra link. Reopen the trip from the trip list before making changes."
-                        if rule.endpoint == "lookup_place":
+                        if rule.endpoint in ("lookup_place", "nearby_places"):
                             self.assertEqual(response.mimetype, "application/json")
                             self.assertEqual(response.get_json(), {"error": message})
                         else:
