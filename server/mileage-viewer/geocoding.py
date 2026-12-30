@@ -51,8 +51,10 @@ class Geocoder:
     LEASE_MARGIN = 5
     # Bump when the label format changes so older cached labels are not served.
     LABEL_FORMAT = 3
-    # An address made of only these names no place anyone drove to.
-    REGIONS = {"country", "country_code", "state", "state_district", "region", "county", "postcode"}
+    # An address made of only these names an area, not a place anyone drove to.
+    AREAS = {"country", "country_code", "state", "state_district", "region", "county", "postcode",
+             "municipality", "city", "town", "village", "hamlet", "borough", "city_district",
+             "district", "subdivision", "suburb", "quarter", "neighbourhood"}
 
     @property
     def LEASE(self):
@@ -298,8 +300,8 @@ class Geocoder:
                 return ""
             if response.code != 200:
                 raise ValueError("unexpected status")
-            if self._names_only_a_region(data):
-                # Outside its map a provider may still know the country.
+            if self._names_only_an_area(data):
+                # Outside its map a provider may still know the country or town.
                 return ""
             label = self._format_label(data)
             if ("error" in data or not isinstance(label, str) or not label.strip()
@@ -311,11 +313,13 @@ class Geocoder:
             raise GeocodeError("The address provider is unavailable. Try again later.") from None
 
     @classmethod
-    def _names_only_a_region(cls, data):
-        address, name = data.get("address"), data.get("display_name")
+    def _names_only_an_area(cls, data):
+        address = data.get("address")
+        # The matched object's own name: a business can come with only its town.
+        name = data.get("name") or data.get("display_name")
         return (isinstance(address, dict) and isinstance(name, str) and "error" not in data
-                and all(key in cls.REGIONS or key.startswith("ISO3166-2") for key in address)
-                and all(part.strip() in address.values() for part in name.split(",")))
+                and all(key in cls.AREAS or key.startswith("ISO3166-2") for key in address)
+                and name.split(",")[0].strip() in address.values())
 
     @staticmethod
     def _format_label(data):

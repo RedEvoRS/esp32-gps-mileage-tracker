@@ -1500,9 +1500,9 @@ A business or airport name goes first when the provider returns one. Elsewhere t
 state and country are spelled out. Neighbourhood, suburb and county names are always
 left out, and so is the country for US addresses. Any part the provider doesn't
 return is skipped. If the provider returns no structured address, the viewer shows
-its `display_name` instead. An answer that names only a country, state, county or
-postcode, which a provider can give for a place outside its map, counts as no
-mapped address. After upgrading to this format, a suggestion cached in
+its `display_name` instead. An answer that names only an area, such as a neighborhood,
+town, state or country, counts as no mapped address: it doesn't say where you
+stopped. Providers often answer this way for a place outside their map. After upgrading to this format, a suggestion cached in
 the old format is looked up again the next time you click it. Destinations you
 already saved are never changed.
 
